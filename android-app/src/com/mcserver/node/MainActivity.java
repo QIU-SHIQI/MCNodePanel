@@ -2,20 +2,27 @@ package com.mcserver.node;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.Settings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -58,6 +65,14 @@ public class MainActivity extends Activity {
     private File logFile;
     private boolean showDiagnostics = false;
 
+    // 0.2.5：首次启动的存储权限引导状态
+    private static final String PREF_PERM = "mcnode_permissions";
+    private static final String KEY_FIRST_GUIDE_DONE = "first_storage_guide_done";
+    private static final int REQ_STORAGE_LEGACY = 2;
+    private static final int REQ_STORAGE_MEDIA = 3;
+    private boolean storageDialogShowing = false;
+    private boolean waitingAllFilesSettings = false;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -98,6 +113,7 @@ public class MainActivity extends Activity {
 
         createChannel();
         requestNotificationPermission();
+        ensureStoragePermission();
         executor.execute(this::bootstrap);
     }
 
@@ -406,6 +422,214 @@ public class MainActivity extends Activity {
             if (manager != null) {
                 manager.createNotificationChannel(channel);
             }
+        }
+    }
+
+    // ===== 0.2.5：完整的文件存储与读取权限（首次启动主动引导）=====
+
+    private SharedPreferences permPrefs() {
+        return getSharedPreferences(PREF_PERM, MODE_PRIVATE);
+    }
+
+    /** Android 11（API 30）及以上：是否已授予「所有文件访问」。 */
+    private boolean hasAllFilesAccess() {
+        if (Build.VERSION.SDK_INT < 30) {
+            return true;
+        }
+        try {
+            return Environment.isExternalStorageManager();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 旧版本（API <= 32）的读写运行时权限是否已授予。 */
+    private boolean hasLegacyStorageAccess() {
+        if (Build.VERSION.SDK_INT > 32) {
+            return true;
+        }
+        boolean read;
+        try {
+            read = checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            read = false;
+        }
+        if (Build.VERSION.SDK_INT > 29) {
+            return read;
+        }
+        boolean write;
+        try {
+            write = checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            write = false;
+        }
+        return read && write;
+    }
+
+    private boolean storageReady() {
+        return hasAllFilesAccess() && hasLegacyStorageAccess();
+    }
+
+    /** 首次进入主动引导；非首次只在缺失时温和提示，不反复弹窗。 */
+    private void ensureStoragePermission() {
+        if (storageReady()) {
+            appendLog("存储权限已就绪（所有文件访问=" + (hasAllFilesAccess() ? "是" : "否") + "）");
+            return;
+        }
+        boolean firstRun = !permPrefs().getBoolean(KEY_FIRST_GUIDE_DONE, false);
+        if (firstRun) {
+            permPrefs().edit().putBoolean(KEY_FIRST_GUIDE_DONE, true).apply();
+            showStorageIntroDialog();
+        } else {
+            appendLog("存储权限不完整（非首次启动，仅提示）");
+            toast("存储权限未完全授予，实例存档可能无法写入手机存储；可在系统设置中为本应用开启「所有文件访问权限」。");
+        }
+    }
+
+    private void showStorageIntroDialog() {
+        if (isFinishing() || storageDialogShowing) {
+            return;
+        }
+        storageDialogShowing = true;
+        try {
+            new AlertDialog.Builder(this)
+                    .setTitle("需要文件存储权限")
+                    .setMessage("MC Node 要在手机上运行 Minecraft 服务器，需要读写服务器实例目录、世界存档、插件与配置文件。\n\n"
+                            + "开启「所有文件访问权限」后，实例数据会保存在手机存储中，卸载应用不会误删，"
+                            + "也方便直接导入导出存档和配置。\n\n"
+                            + "下一步：在系统设置页找到本应用，打开「允许访问所有文件」开关，再返回本应用即可。")
+                    .setPositiveButton("去授权", (dialog, which) -> {
+                        storageDialogShowing = false;
+                        gotoAllFilesSettings();
+                    })
+                    .setNegativeButton("暂不", (dialog, which) -> {
+                        storageDialogShowing = false;
+                        appendLog("用户选择暂不授予所有文件访问权限");
+                        requestRuntimeStoragePermissions();
+                    })
+                    .setCancelable(false)
+                    .show();
+        } catch (Throwable t) {
+            storageDialogShowing = false;
+            appendLog("权限说明弹窗失败：" + t);
+            requestRuntimeStoragePermissions();
+        }
+    }
+
+    /** 跳转本应用的「所有文件访问权限」设置页；页面不存在时逐级降级为无害提示。 */
+    private void gotoAllFilesSettings() {
+        if (Build.VERSION.SDK_INT < 30) {
+            requestRuntimeStoragePermissions();
+            return;
+        }
+        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + getPackageName()));
+            waitingAllFilesSettings = true;
+            startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                waitingAllFilesSettings = true;
+                startActivity(fallback);
+            } catch (Throwable inner) {
+                waitingAllFilesSettings = false;
+                appendLog("无法跳转所有文件访问权限页：" + inner);
+                toast("请手动进入「设置 - 应用 - 特殊应用权限 - 所有文件访问权限」为本应用开启。");
+                requestRuntimeStoragePermissions();
+            }
+        } catch (Throwable t) {
+            waitingAllFilesSettings = false;
+            appendLog("跳转权限设置页异常：" + t);
+            toast("请手动进入「设置 - 应用 - 特殊应用权限 - 所有文件访问权限」为本应用开启。");
+            requestRuntimeStoragePermissions();
+        }
+    }
+
+    /** 运行时权限：Android 13+ 申请媒体读取，Android 11/12 申请读，Android 10 及以下申请读写。 */
+    private void requestRuntimeStoragePermissions() {
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                requestPermissions(new String[]{
+                        Manifest.permission.READ_MEDIA_IMAGES,
+                        Manifest.permission.READ_MEDIA_VIDEO,
+                        Manifest.permission.READ_MEDIA_AUDIO
+                }, REQ_STORAGE_MEDIA);
+            } else if (Build.VERSION.SDK_INT >= 30) {
+                requestPermissions(new String[]{
+                        Manifest.permission.READ_EXTERNAL_STORAGE
+                }, REQ_STORAGE_LEGACY);
+            } else {
+                requestPermissions(new String[]{
+                        Manifest.permission.READ_EXTERNAL_STORAGE,
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE
+                }, REQ_STORAGE_LEGACY);
+            }
+        } catch (Throwable t) {
+            appendLog("申请运行时存储权限失败：" + t);
+        }
+    }
+
+    private void toast(String message) {
+        try {
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String shortPermission(String permission) {
+        if (permission == null) {
+            return "";
+        }
+        int dot = permission.lastIndexOf('.');
+        return dot >= 0 ? permission.substring(dot + 1) : permission;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!waitingAllFilesSettings) {
+            return;
+        }
+        // 用户从系统设置页返回，复查授权结果并回写日志/提示
+        waitingAllFilesSettings = false;
+        boolean granted = hasAllFilesAccess();
+        appendLog("从设置页返回：所有文件访问=" + (granted ? "已授予" : "未授予"));
+        if (granted) {
+            toast("已获得所有文件访问权限，实例目录、存档与配置可以正常读写了。");
+            requestRuntimeStoragePermissions();
+        } else {
+            toast("仍未开启所有文件访问权限，实例数据将保存在应用私有目录；可稍后在系统设置中开启。");
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_STORAGE_LEGACY && requestCode != REQ_STORAGE_MEDIA) {
+            return;
+        }
+        int grantedCount = 0;
+        StringBuilder denied = new StringBuilder();
+        int total = permissions == null ? 0 : permissions.length;
+        for (int i = 0; i < total; i++) {
+            boolean ok = grantResults != null && i < grantResults.length
+                    && grantResults[i] == PackageManager.PERMISSION_GRANTED;
+            if (ok) {
+                grantedCount++;
+            } else {
+                if (denied.length() > 0) {
+                    denied.append("、");
+                }
+                denied.append(shortPermission(permissions[i]));
+            }
+        }
+        appendLog("存储权限申请结果：授予 " + grantedCount + "/" + total
+                + (denied.length() > 0 ? "，未授予：" + denied : ""));
+        if (denied.length() > 0) {
+            toast("部分权限未授予（" + denied + "），可在系统设置中手动开启。");
         }
     }
 

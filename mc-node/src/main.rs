@@ -21,7 +21,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-pub const VERSION: &str = "0.2.4";
+pub const VERSION: &str = "0.2.5";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

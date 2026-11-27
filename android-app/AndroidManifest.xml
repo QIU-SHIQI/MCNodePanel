@@ -1,8 +1,8 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.mcserver.node"
-    android:versionCode="7"
-    android:versionName="0.2.4">
+    android:versionCode="8"
+    android:versionName="0.2.5">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
 
@@ -12,6 +12,24 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!--
+      0.2.5 起首次启动主动申请完整的文件存储与读取权限。
+      按系统版本分层声明：
+      - MANAGE_EXTERNAL_STORAGE：Android 11（API 30）及以上的「所有文件访问」。
+      - READ_EXTERNAL_STORAGE（≤32）/ WRITE_EXTERNAL_STORAGE（≤29）：旧版本的运行时读写权限。
+      - READ_MEDIA_IMAGES / VIDEO / AUDIO：Android 13（API 33）及以上的媒体读取权限。
+    -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+
+    <!--
       Android 10 (API 29) 起禁止执行应用私有可写目录（/data/data/.../files）下的 ELF，
       因此两个 Rust 可执行文件必须放在 lib/<abi>/ 下，并声明 extractNativeLibs=true，
       由系统在安装时解压到只读的 nativeLibraryDir，才能用 ProcessBuilder 执行。
@@ -19,6 +37,7 @@
     <application
         android:label="@string/app_name"
         android:extractNativeLibs="true"
+        android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity

@@ -34,6 +34,7 @@ APK 不含任何 Mojang 代码与资源，需要你自己合法准备 26.3 游�
 | 实例控制台 | 面板「控制台」抽屉：**真实进程 stdout/stderr**（管道读取，800 行环形缓冲）+ stdin 命令下发 + 运行状态，1 秒增量短轮询（0.2.4 新增） |
 | 日志弹窗（旧） | 面板「日志」弹窗（2 秒轮询 `logs/node-supervisor.log`），与控制台并存 |
 | 明暗主题 | 顶栏「主题」按钮三态循环（跟随系统 / 浅色 / 深色），CSS 变量实现，`localStorage` 持久化（0.2.4 新增） |
+| 存储权限引导 | 首次启动弹说明框并直达「所有文件访问权限」设置页，返回即复查；旧系统走读写/媒体运行时权限（0.2.5 新增） |
 | 文件管理 | 面板「文件」，目录浏览、读取、编辑，带目录穿越防护 |
 | 多用户权限 | **未实现**；0.2.2 起面板完全不鉴权，同网段任何设备打开 `http://手机IP:8081/` 即可操作 |
 | Java `-jar server.jar` | **完全没有**，服务端是 Rust ELF |
@@ -80,6 +81,28 @@ APK 不含任何 Mojang 代码与资源，需要你自己合法准备 26.3 游�
 ### 3. 版本
 
 - `0.2.4` / `versionCode 7`，四处版本来源保持一致：`mc-node/Cargo.toml`、`android-app/AndroidManifest.xml`、`mc-node/src/main.rs` 的 `VERSION`，以及由 `AndroidManifest.xml` 动态读取的打包脚本产物名。
+
+## 二·六、0.2.5 新增：首次启动申请完整文件存储与读取权限
+
+### 1. 清单声明（`android-app/AndroidManifest.xml`，targetSdk 35）
+
+- `MANAGE_EXTERNAL_STORAGE`：Android 11（API 30）及以上的「所有文件访问」。
+- `READ_EXTERNAL_STORAGE`（`android:maxSdkVersion="32"`）/ `WRITE_EXTERNAL_STORAGE`（`android:maxSdkVersion="29"`）：旧版本运行时读写。
+- `READ_MEDIA_IMAGES` / `READ_MEDIA_VIDEO` / `READ_MEDIA_AUDIO`：Android 13（API 33）及以上媒体读取。
+- `<application android:requestLegacyExternalStorage="true">`：适配 Android 10 的分区存储过渡。
+
+### 2. 首次进入主动引导（`MainActivity.java`）
+
+- **只在第一次主动弹**：`SharedPreferences("mcnode_permissions")` 的 `first_storage_guide_done` 标记，弹过一次即写入；后续启动若仍未授权只做一次 Toast 温和提示，不反复弹窗。
+- **普通说明对话框**：标题「需要文件存储权限」，中文说明用途（读写服务器实例目录、世界存档、插件与配置文件；数据落在手机存储，卸载不误删，便于导入导出），按钮「去授权」/「暂不」。
+- **跳转路径**：API 30+ 用 `Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION` + `Uri.parse("package:<包名>")` 直达本应用授权页；若系统无此页面（`ActivityNotFoundException`）降级到 `ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION`，再失败则 Toast 指引手动开启「设置 - 应用 - 特殊应用权限 - 所有文件访问权限」。
+- **运行时权限**：API ≥ 33 申请三个 `READ_MEDIA_*`；API 30-32 申请 `READ_EXTERNAL_STORAGE`；API ≤ 29 申请读写两项。
+- **返回复查**：`onResume()` 用 `waitingAllFilesSettings` 标记识别「从设置页返回」，用 `Environment.isExternalStorageManager()` 复查结果，写诊断日志并 Toast 告知已授予/仍未授予。
+- **不崩溃兜底**：所有判定（`isExternalStorageManager`、`checkSelfPermission`、`startActivity`、`Toast`、弹窗构建）均包 `try/catch`，用户拒绝、反复返回、页面缺失都降级为无害提示。
+
+### 3. 版本
+
+- `0.2.5` / `versionCode 8`，三处版本来源保持一致：`mc-node/Cargo.toml`、`android-app/AndroidManifest.xml`、`mc-node/src/main.rs` 的 `VERSION`（打包脚本产物名仍从 `AndroidManifest.xml` 动态读取）。
 
 ## 三、云端构建（GitHub Actions，0.2.2 起的主力方式）
 
