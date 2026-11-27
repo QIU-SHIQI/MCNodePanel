@@ -1,0 +1,304 @@
+name: Build MC Node APK
+
+# 0.2.2 起改用 GitHub Actions 云端构建：
+# 本机 Windows 的「智能应用控制」会拦截 rustc（os error 4551），无法在本地编译 mc-node，
+# 因此把 Rust 交叉编译 + 打包 + 签名全部搬到 ubuntu-latest 上执行。
+#
+# 链路：rustc(aarch64-linux-android, NDK clang 链接) → libmcnode.so
+#       Pumpkin 官方 aarch64-android 二进制（SHA-256 校验）→ libpumpkin.so
+#       aapt2 → javac → d8 → 组装 ZIP → zipalign -f 4 → apksigner 签名 → artifact
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths-ignore:
+      - '**.md'
+      - '.gitignore'
+
+permissions:
+  contents: read
+
+env:
+  PUMPKIN_URL: https://github.com/Pumpkin-MC/Pumpkin/releases/download/0.2.2%2B26.3-26.60/pumpkin-aarch64-android
+  PUMPKIN_SHA256: 77a0fc7f2ec01646b849524509043ba884a246a7687a838c78a7bfb40b171ab1
+  PUMPKIN_SIZE: "125817776"
+  MIN_SDK: "26"
+  TARGET_SDK: "35"
+  BUILD_TOOLS_VERSION: "35.0.0"
+  NDK_VERSION: "28.2.13676358"
+
+jobs:
+  build:
+    name: Build mc-node APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 版本号只以 android-app/AndroidManifest.xml 为唯一真源，产物名跟着版本走。
+      - name: Read version from AndroidManifest.xml
+        id: ver
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import xml.etree.ElementTree as ET
+          ns = "{http://schemas.android.com/apk/res/android}"
+          root = ET.parse("android-app/AndroidManifest.xml").getroot()
+          name = root.get(ns + "versionName")
+          code = root.get(ns + "versionCode")
+          print(f"version_name={name}")
+          print(f"version_code={code}")
+          PY
+          echo "manifest version: ${{ steps.ver.outputs.version_name }} (${{ steps.ver.outputs.version_code }})"
+
+      - name: Install JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK / build-tools / NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platforms;android-${{ env.TARGET_SDK }}
+            build-tools;${{ env.BUILD_TOOLS_VERSION }}
+            ndk;${{ env.NDK_VERSION }}
+
+      - name: Install Rust toolchain and aarch64-linux-android target
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android
+          rustc --version
+          echo "rustc: $(command -v rustc)"
+
+      # Pumpkin 是上游发布的大文件（约 120 MB），只取一次并强校验，残缺文件是"安装包损坏"的根因。
+      - name: Download Pumpkin aarch64-android and verify SHA-256
+        run: |
+          mkdir -p ci-build
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors \
+            -o ci-build/pumpkin-aarch64-android "$PUMPKIN_URL"
+          size=$(stat -c%s ci-build/pumpkin-aarch64-android)
+          echo "pumpkin size: $size"
+          if [ "$size" != "$PUMPKIN_SIZE" ]; then
+            echo "::error::Pumpkin 大小不符，期望 $PUMPKIN_SIZE，实际 $size"
+            exit 1
+          fi
+          echo "$PUMPKIN_SHA256  ci-build/pumpkin-aarch64-android" | sha256sum -c -
+          echo "Pumpkin SHA-256 校验通过"
+
+      # 面板资源通过 include_str! 编进 ELF，这里全量重编译即自带最新 index.html / app.js / panel.css，
+      # 不再需要本机那套"等长热补丁 + 缓存 ELF 复用"的绕过手段。
+      - name: Compile mc-node for aarch64-linux-android
+        run: |
+          set -euo pipefail
+          NDK_BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          if [ ! -x "$NDK_BIN/aarch64-linux-android${MIN_SDK}-clang" ]; then
+            NDK_BIN=$(dirname "$(find "$ANDROID_HOME/ndk" -name "aarch64-linux-android${MIN_SDK}-clang" | head -n1)")
+          fi
+          echo "NDK clang: $NDK_BIN/aarch64-linux-android${MIN_SDK}-clang"
+          mkdir -p ci-build/lib/arm64-v8a
+          rustc \
+            --edition 2021 \
+            --target aarch64-linux-android \
+            -C "linker=$NDK_BIN/aarch64-linux-android${MIN_SDK}-clang" \
+            -C opt-level=s \
+            -C debuginfo=0 \
+            -C strip=symbols \
+            mc-node/src/main.rs \
+            -o ci-build/lib/arm64-v8a/libmcnode.so
+          chmod 0755 ci-build/lib/arm64-v8a/libmcnode.so
+          ls -l ci-build/lib/arm64-v8a/libmcnode.so
+          file ci-build/lib/arm64-v8a/libmcnode.so
+          readelf -h ci-build/lib/arm64-v8a/libmcnode.so | grep -E 'Class|Machine|Type'
+          # 面板确实编进去了吗：在 ELF 里搜最新面板专有文案，防止误用旧资源。
+          if ! grep -qa 'MC Node' ci-build/lib/arm64-v8a/libmcnode.so; then
+            echo "::error::libmcnode.so 内未找到面板资源，include_str! 可能未生效"
+            exit 1
+          fi
+          # 免令牌改造后的标记：后端与前端都不应再出现 authorized / Bearer 提示。
+          if grep -qa 'urls_with_token' ci-build/lib/arm64-v8a/libmcnode.so; then
+            echo "::warning::libmcnode.so 内仍出现 urls_with_token 字样，请确认令牌机制已彻底移除"
+          fi
+
+      - name: Stage Pumpkin as libpumpkin.so
+        run: |
+          set -euo pipefail
+          cp ci-build/pumpkin-aarch64-android ci-build/lib/arm64-v8a/libpumpkin.so
+          chmod 0755 ci-build/lib/arm64-v8a/libpumpkin.so
+          file ci-build/lib/arm64-v8a/libpumpkin.so
+
+      - name: Build resources and dex (aapt2 + javac + d8)
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
+          ANDROID_JAR="$ANDROID_HOME/platforms/android-$TARGET_SDK/android.jar"
+          mkdir -p ci-build/gen ci-build/classes ci-build/dex
+
+          # aapt2 编译并链接资源（strings.xml → resources.arsc + 生成的 R.java）
+          "$BUILD_TOOLS/aapt2" compile --dir android-app/res -o ci-build/resources.zip
+          "$BUILD_TOOLS/aapt2" link \
+            -o ci-build/unsigned.apk \
+            -I "$ANDROID_JAR" \
+            --manifest android-app/AndroidManifest.xml \
+            --java ci-build/gen \
+            --min-sdk-version "$MIN_SDK" \
+            --target-sdk-version "$TARGET_SDK" \
+            ci-build/resources.zip
+
+          # Java 壳（免令牌版 MainActivity）+ aapt2 生成的 R.java
+          mapfile -t SOURCES < <(find android-app/src ci-build/gen -name '*.java')
+          printf 'javac sources:\n%s\n' "${SOURCES[@]}"
+          javac -encoding UTF-8 -source 17 -target 17 -Xlint:-options \
+            -cp "$ANDROID_JAR" -d ci-build/classes "${SOURCES[@]}"
+
+          # d8 生成 classes.dex
+          mapfile -t CLASSES < <(find ci-build/classes -name '*.class')
+          java -cp "$BUILD_TOOLS/lib/d8.jar" com.android.tools.r8.D8 \
+            --lib "$ANDROID_JAR" \
+            --min-api "$MIN_SDK" \
+            --output ci-build/dex \
+            "${CLASSES[@]}"
+          test -f ci-build/dex/classes.dex
+
+      - name: Assemble APK (resources.arsc stored, native libs unpacked)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, shutil, time, zipfile
+          from pathlib import Path
+
+          build = Path("ci-build")
+          root = build / "apkroot"
+          if root.exists():
+              shutil.rmtree(root)
+          root.mkdir(parents=True)
+
+          with zipfile.ZipFile(build / "unsigned.apk") as archive:
+              archive.extractall(root)
+
+          shutil.copy2(build / "dex" / "classes.dex", root / "classes.dex")
+
+          lib_src = build / "lib"
+          shutil.copytree(lib_src, root / "lib", dirs_exist_ok=True)
+          for name in ("libmcnode.so", "libpumpkin.so"):
+              if not (root / "lib" / "arm64-v8a" / name).exists():
+                  raise SystemExit(f"缺少 native library: {name}")
+
+          staged = build / "staged.apk"
+          with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED) as out:
+              for path in sorted(root.rglob("*")):
+                  if not path.is_file():
+                      continue
+                  name = path.relative_to(root).as_posix()
+                  # targetSdk 35 要求 resources.arsc 不压缩且 4 字节对齐，否则安装时报"解析包失败"
+                  if name == "resources.arsc":
+                      info = zipfile.ZipInfo(name, date_time=time.localtime(path.stat().st_mtime))
+                      info.compress_type = zipfile.ZIP_STORED
+                      info.external_attr = 0o644 << 16
+                      with path.open("rb") as src, out.open(info, "w") as dst:
+                          shutil.copyfileobj(src, dst)
+                  else:
+                      out.write(path, name)
+          print("staged:", staged, staged.stat().st_size, "bytes")
+          PY
+
+      - name: zipalign
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
+          "$BUILD_TOOLS/zipalign" -f -p 4 ci-build/staged.apk ci-build/aligned.apk
+          "$BUILD_TOOLS/zipalign" -c -v 4 ci-build/aligned.apk | tail -n 5
+
+      # 签名密钥绝不进仓库：从 Secrets 还原 jks（base64），未配置则退回 debug 签名并显式告警。
+      - name: Prepare signing key
+        id: key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KS="$RUNNER_TEMP/mc-node-release.jks"
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "使用 Secrets 中的发布签名密钥（alias: ${KEY_ALIAS:-未设置}）"
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KS"
+            echo "KS_PASS=${KEYSTORE_PASSWORD:?缺少 KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "KEY_PASS=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "KS_ALIAS=${KEY_ALIAS:-androiddebugkey}" >> "$GITHUB_ENV"
+            echo "ks=$KS" >> "$GITHUB_OUTPUT"
+            echo "debug=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::未配置 KEYSTORE_BASE64/KEYSTORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD，本次退回 debug 签名；该 APK 不能用于覆盖安装正式版，请勿发布。"
+            keytool -genkeypair -v -keystore "$KS" -alias androiddebugkey -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass android -keypass android \
+              -dname "CN=MC Node Debug, OU=Android, O=CI, C=CN" >/dev/null 2>&1
+            echo "KS_PASS=android" >> "$GITHUB_ENV"
+            echo "KEY_PASS=android" >> "$GITHUB_ENV"
+            echo "KS_ALIAS=androiddebugkey" >> "$GITHUB_ENV"
+            echo "ks=$KS" >> "$GITHUB_OUTPUT"
+            echo "debug=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sign and verify APK
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
+          OUT_DIR="output"
+          mkdir -p "$OUT_DIR"
+          OUT="$OUT_DIR/mc-node-${{ steps.ver.outputs.version_name }}.apk"
+
+          # 密码通过 env: 前缀读取，不写在命令行上（避免出现在进程列表/日志里）
+          java -jar "$BUILD_TOOLS/lib/apksigner.jar" sign \
+            --ks "${{ steps.key.outputs.ks }}" \
+            --ks-pass env:KS_PASS \
+            --key-pass env:KEY_PASS \
+            --ks-key-alias "$KS_ALIAS" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$OUT" \
+            ci-build/aligned.apk
+
+          java -jar "$BUILD_TOOLS/lib/apksigner.jar" verify --verbose --print-certs "$OUT"
+          "$BUILD_TOOLS/zipalign" -c -v 4 "$OUT" | tail -n 3
+
+          python3 - "$OUT" <<'PY'
+          import sys, zipfile
+          from pathlib import Path
+          apk = Path(sys.argv[1])
+          with zipfile.ZipFile(apk) as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit(f"ZIP 完整性校验失败: {bad}")
+              names = set(z.namelist())
+              required = {"AndroidManifest.xml", "classes.dex", "resources.arsc",
+                          "lib/arm64-v8a/libmcnode.so", "lib/arm64-v8a/libpumpkin.so"}
+              missing = required - names
+              if missing:
+                  raise SystemExit(f"APK 缺少必需条目: {sorted(missing)}")
+              for lib in ("lib/arm64-v8a/libmcnode.so", "lib/arm64-v8a/libpumpkin.so"):
+                  head = z.read(lib)[:20]
+                  if head[:4] != b"\x7fELF" or head[4] != 2 or int.from_bytes(head[18:20], "little") != 183:
+                      raise SystemExit(f"{lib} 不是 aarch64 ELF")
+          print(f"APK 校验通过: {apk.name} ({apk.stat().st_size} bytes)")
+          PY
+
+          if [ "${{ steps.key.outputs.debug }}" = "true" ]; then
+            echo "签名类型: debug（仅测试，不可发布）" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "签名类型: release（Secrets 中的密钥）" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "产物: $OUT" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mc-node-${{ steps.ver.outputs.version_name }}-apk
+          path: output/mc-node-${{ steps.ver.outputs.version_name }}.apk
+          if-no-files-found: error
+          retention-days: 30

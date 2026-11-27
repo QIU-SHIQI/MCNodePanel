@@ -1,0 +1,27 @@
+# 构建缓存与中间产物（不要在仓库里存几百 MB 的缓存）
+target/
+build-local/
+.build-tmp/
+packaging/__pycache__/
+__pycache__/
+*.pyc
+
+# 大文件：Pumpkin 二进制、frp 客户端、构建出的 APK（APK 由 GitHub Actions artifact 提供）
+packaging/frpc_linux_arm64_noupx
+output/*.apk
+output/*.idsig
+
+# 签名材料：只放 GitHub Secrets，绝不入库
+*.jks
+*.keystore
+keystore.base64
+
+# 构建工作区与 CI 产物（含解包目录、临时 APK 中间件）
+work/
+ci-build/
+
+# 任何原生二进制与大基线文件：一律不入库（由 CI/本地打包生成）
+*.so
+*.base
+*.apk
+*.idsig

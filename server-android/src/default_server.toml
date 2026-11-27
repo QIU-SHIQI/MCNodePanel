@@ -1,0 +1,24 @@
+[server]
+motd = "§a手机上的 Rust  Minecraft 服务器"
+port = 25565
+bind = ""
+max_players = 10
+online_mode = false
+whitelist = false
+view_distance = 8
+simulation_distance = 6
+
+[world]
+name = "world"
+game_mode = "survival"
+difficulty = "easy"
+hardcore = false
+
+[engine]
+path = ""
+resources = ""
+restart_on_crash = true
+
+[backups]
+every = "6h"
+keep = 6

@@ -1,0 +1,9 @@
+# MC Node 配置。首次启动由 NativeActivity 写入应用私有目录。
+# 面板地址：http://手机IP:8081/ ，令牌见下方 token（也会打印在 logcat）。
+bind = "0.0.0.0:8081"
+token = "change-me"
+data_dir = "instances"
+server_bin = ""
+engine_bin = ""
+resources_dir = "/sdcard/mcserver/resources"
+autostart = true
