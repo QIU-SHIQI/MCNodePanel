@@ -4,6 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MC Node 面板</title>
+<script>
+/* 0.2.4 主题引导：在任何样式生效前先定好明暗，避免刷新时白屏闪一下。
+   只读本机 localStorage 与系统 prefers-color-scheme，不发任何网络请求。 */
+(function () {
+  var root = document.documentElement;
+  try {
+    var saved = window.localStorage.getItem('mc-node-theme');
+    var mode = (saved === 'light' || saved === 'dark') ? saved : 'system';
+    var prefersDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    root.setAttribute('data-theme', mode === 'system' ? (prefersDark ? 'dark' : 'light') : mode);
+    root.setAttribute('data-theme-mode', mode);
+  } catch (error) {
+    /* localStorage 不可用时交给 CSS 的 prefers-color-scheme 兜底 */
+  }
+})();
+</script>
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -15,6 +31,7 @@
   </div>
   <div class="topbar-actions">
     <span id="lan-url" class="lan">正在获取局域网地址…</span>
+    <button id="theme-toggle" class="ghost" type="button" title="切换面板主题">主题：跟随系统</button>
     <button id="copy-lan" class="ghost" type="button">复制地址</button>
     <button id="refresh" class="ghost" type="button">刷新</button>
   </div>
@@ -135,6 +152,29 @@
   <div class="drawer-body">
     <div id="settings-port" class="settings-port"></div>
     <div id="settings-sections" class="settings-sections"></div>
+  </div>
+</div>
+
+<!-- 实例控制台：真实 stdout / stderr 实时流 + stdin 命令输入 -->
+<div id="console" class="drawer console-drawer hidden">
+  <div class="drawer-head">
+    <div class="drawer-title">
+      <strong id="console-title">实例控制台</strong>
+      <span id="console-meta" class="crumb">未连接</span>
+    </div>
+    <div class="drawer-actions">
+      <span id="console-state" class="pill stopped">已停止</span>
+      <button id="console-autoscroll" class="ghost" type="button">自动滚动：开</button>
+      <button id="console-clear" class="ghost" type="button">清空</button>
+      <button id="console-close" class="ghost" type="button">关闭</button>
+    </div>
+  </div>
+  <div class="console-body">
+    <pre id="console-output" class="console-output"></pre>
+  </div>
+  <div class="console-input">
+    <input id="console-command" type="text" placeholder="实例未运行，无法发送命令" autocomplete="off" spellcheck="false" disabled>
+    <button id="console-send" class="primary" type="button" disabled>发送</button>
   </div>
 </div>
 

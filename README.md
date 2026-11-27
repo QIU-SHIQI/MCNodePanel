@@ -31,7 +31,9 @@ APK 不含任何 Mojang 代码与资源，需要你自己合法准备 26.3 游�
 | 多实例、独立目录与端口 | 面板「新建实例」，游戏端口**默认随机**分配（25565-25999 内挑未占用项），同实例的 query / management / bedrock / 面板 / API 端口互不重复 |
 | pumpkin.toml 图形化配置 | 面板「设置」，覆盖官方默认配置全部 154 项（顶层 17 键 + 36 个子节），分类折叠表单，保存前做 TOML 语法自校验并生成 `.bak` |
 | 启动 / 停止 / 重启 | 面板按钮，直接管理 Pumpkin 子进程 |
-| 控制台日志 | 面板「日志」弹窗（2 秒轮询 `logs/node-supervisor.log`） |
+| 实例控制台 | 面板「控制台」抽屉：**真实进程 stdout/stderr**（管道读取，800 行环形缓冲）+ stdin 命令下发 + 运行状态，1 秒增量短轮询（0.2.4 新增） |
+| 日志弹窗（旧） | 面板「日志」弹窗（2 秒轮询 `logs/node-supervisor.log`），与控制台并存 |
+| 明暗主题 | 顶栏「主题」按钮三态循环（跟随系统 / 浅色 / 深色），CSS 变量实现，`localStorage` 持久化（0.2.4 新增） |
 | 文件管理 | 面板「文件」，目录浏览、读取、编辑，带目录穿越防护 |
 | 多用户权限 | **未实现**；0.2.2 起面板完全不鉴权，同网段任何设备打开 `http://手机IP:8081/` 即可操作 |
 | Java `-jar server.jar` | **完全没有**，服务端是 Rust ELF |
@@ -55,6 +57,29 @@ APK 不含任何 Mojang 代码与资源，需要你自己合法准备 26.3 游�
 - **设置页端口字段**：可点「随机」重新摇一个（`POST /api/instances/{id}/port/random`），也可手动输入；输入即时做 350ms 防抖校验（`GET /api/instances/{id}/port/check?port=N`）：范围 1-65535、`0` 拒绝、是否与节点面板自身 `bind` 端口（默认 8081）冲突、是否与其它实例的游戏/面板/API/query/management/bedrock 端口冲突、是否已被系统内其它程序占用。任一不通过则按钮禁用并显示中文原因。
 - **写回方式**：`PUT /api/instances/{id}/port` 只替换 `[networking.java] address` 的**端口部分**（`with_port` 用最后一个 `:` 切分），监听地址（如 `0.0.0.0`）保持不变，改动同样先 `validate` 再备份 `pumpkin.toml.bak`，并同步 `node.json` 里的 `game_port`。
 - **生效提示**：实例正在运行时，保存后弹窗明确提示「端口修改只写入配置，正在运行的进程仍监听旧端口」，并提供「立即重启」直接执行 restart；未运行时仅提示重启后生效。
+
+## 二·五、0.2.4 新增：实例控制台与明暗主题
+
+### 1. 实例控制台（真实进程管道）
+
+- **真实来源**：`mc-node/src/console.rs`。`manager::start()` 用 `Stdio::piped()` 拉起子进程后，`console::attach()` 取走 `ChildStdin` / `ChildStdout` / `ChildStderr` 三个句柄，起后台线程 **逐字节读取** stdout 与 stderr，实时写入该实例自己的环形缓冲；不读日志文件、不写死内容。
+- **缓冲**：每实例一个 `Console`，**800 行**环形缓冲（超过 500 行要求），每行带自增 `seq`、通道标记（out / err / system），自动剥除 ANSI 转义、`\r` 与空行。
+- **历史可续**：`GET /api/instances/{id}/console?since=<seq>&limit=<n>` 返回 `{lines:[{seq,channel,text}], last_seq, running, phase}`；首次打开 `since=0` 即拿到最近历史，之后按 `since=last_seq` 增量拉取，前端 1 秒短轮询，无新增时不重绘。
+- **命令下发**：`POST /api/instances/{id}/console`，body `{"line":"命令"}`，写入**该实例**子进程的 stdin 并补 `\n`，同时回显一行 `< 命令`；实例未运行时返回 409 与中文原因（`实例未运行，命令无法发送`）。进程句柄挂在 `Instance` 上，**逐实例隔离，不串实例**。
+- **状态呈现**：控制台标题栏状态 pill 显示「运行中 / 已停止 / 连接断开」；进程退出（手动停止、崩溃、自然结束）由 `mark_exited()` 写入一行 `进程已退出，exit code = N`（无法取得时为 -1），并在 `status()` 探测到进程消失时同样落痕。
+- **清屏**：`POST /api/instances/{id}/console/clear` 只清空内存缓冲，不动磁盘日志。
+- **兼容**：原「日志」弹窗（读 `logs/node-supervisor.log`）保留，控制台是新增入口，两者互不影响。
+
+### 2. 明暗主题切换
+
+- **入口**：顶栏按钮 `#theme-toggle`，点击在 **跟随系统 → 浅色 → 深色** 三态间循环，按钮文案同步（`主题：跟随系统 / 浅色 / 深色`），切换后 toast 提示。
+- **持久化**：选择写入 `localStorage["mc-node-theme"]`（`system|light|dark`），页面加载时在 `<head>` 内联脚本中**先于渲染**读出并设置 `<html data-theme>` / `data-theme-mode`，避免闪白；跟随系统模式下监听 `prefers-color-scheme` 变化实时跟随。
+- **实现方式**：`panel.css` 中 `:root` 定义深色变量集，`:root[data-theme="light"]` 覆盖为浅色变量集，`bg / panel / text / muted / line / ok / danger / warn / console-* / input / pill / overlay / toast` 等全部走 CSS 变量，实例卡片、控制台抽屉、文件管理、设置页、弹窗在同一切换下整体生效。
+- **无外部依赖**：不引用 CDN、不加载网络字体，全部为本地内联 CSS/JS，随面板一起 `include_str!` 编入 `libmcnode.so`。
+
+### 3. 版本
+
+- `0.2.4` / `versionCode 7`，四处版本来源保持一致：`mc-node/Cargo.toml`、`android-app/AndroidManifest.xml`、`mc-node/src/main.rs` 的 `VERSION`，以及由 `AndroidManifest.xml` 动态读取的打包脚本产物名。
 
 ## 三、云端构建（GitHub Actions，0.2.2 起的主力方式）
 
@@ -156,9 +181,10 @@ cargo run -p mc-node -- serve --dir ./node
 ## 七、已知限制
 
 - **0.2.2 / 0.2.3 均未在本机编译**：维护机的 Smart App Control 拦截 `rustc`（`os error 4551`），因此 `mc-node` 的 0.2.2 改动（免令牌、文件管理、CORS/局域网探测）与 0.2.3 改动（pumpkin.toml 图形化配置、端口随机与校验）**必须由 GitHub Actions 编出 APK 后才会进产物**。本仓库 `output/` 里现存的 `mc-node-0.2.0.apk` / `mc-node-0.2.1.apk` 仍是旧逻辑（带令牌、面板资源靠等长热补丁），0.2.3 未删除也未覆盖这些既有产物。
+- **0.2.4 已在本机编译**：`VerifiedAndReputablePolicyState=0` 关闭 Smart App Control 后 `rustc` 恢复正常，0.2.4（实例控制台 + 明暗主题）改用 `packaging/build_node_apk_local.py` 配合 `MC_NODE_FORCE_REBUILD=1` 强制全量重编，产出 `output/mc-node-0.2.4.apk`（34,853,412 字节），新面板与新逻辑已通过 ELF 字符串实证编入 `libmcnode.so`；云端 Actions 路径依旧保留可用。
 - 云端构建不再走「缓存 ELF + 二进制热补丁」：工作流每次都重新 `rustc` 编译，`mc-node/panel/*` 经 `include_str!` 一起编进 `.rodata`，所以**不再受 8649/3327 字节槽位限制**；该限制仅在第三节那套本机脚本里仍存在。
 - **尚未在真机验证**。APK 的结构、清单、对齐、签名、ELF 架构与哈希均已静态校验通过，但 App 内执行 ELF、Pumpkin 实际起服仍需实机确认。若失败，点标题栏看诊断日志，或取 `files/mcnode/node.log`。
-- **实例无独立控制台**：Pumpkin 不提供 Horizon 那套控制 API，`mc-node` 的 `endpoint()` 仍读 `.horizon/api.json`，因此 `/api/v1/command` 会返回「实例控制 API 尚未就绪」。面板已移除会触发它的「在线玩家」按钮；日志、文件管理、启停、状态均正常。
+- **实例控制台已于 0.2.4 提供**：走本机管道（stdout/stderr/stdin），不依赖 Pumpkin 的控制 API，因此 `/api/v1/command` 仍未就绪不影响控制台；面板「在线玩家」按钮保持移除状态（它走的是 Horizon 控制 API）。
 - 面板资源槽位限制（JS 8649 字节 / HTML 3327 字节）**只影响第三节的本机热补丁脚本**；云端构建直接重编 ELF，不受此限。
 - **Pumpkin 需要 26.3 游戏资源**。缺失时实例点「启动」会立刻退出，具体原因看实例的 `logs/node-supervisor.log`。资源需自行合法准备，APK 不含。
 - 只出 **arm64-v8a**；32 位设备装不上。

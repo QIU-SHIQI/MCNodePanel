@@ -2,6 +2,7 @@
 //! 每个实例就是一个独立的 Pumpkin 服务端目录，由本节点拉起进程。
 
 use crate::config::{now_secs, resolve_path, CreateRequest, InstanceMeta, NodeConfig};
+use crate::console::Console;
 use crate::json::Json;
 use crate::{ports, pumpkin};
 use std::collections::BTreeMap;
@@ -10,12 +11,19 @@ use std::io::Read;
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// supervisor 日志上限：超过就在下次启动实例时清掉重来，避免长跑实例堆到几十 MB。
+const SUPERVISOR_LOG_LIMIT: u64 = 4 * 1024 * 1024;
 
 pub struct Instance {
     pub meta: InstanceMeta,
     pub child: Option<Child>,
     pub started_at: Option<u64>,
+    /// 0.2.4：实例控制台，真实接管该实例进程的 stdin / stdout / stderr。
+    /// 每个实例一份，跟着实例走，不会串到别的实例。
+    pub console: Arc<Mutex<Console>>,
 }
 
 /// 新建实例时一次性摇出的一组端口，保证互不重复且都不被系统占用。
@@ -66,12 +74,15 @@ impl NodeState {
                 }
             };
             kill_stale(&dir);
+            let console = Console::shared();
+            replay_console(&dir, &console);
             instances.insert(
                 meta.id.clone(),
                 Instance {
                     meta,
                     child: None,
                     started_at: None,
+                    console,
                 },
             );
         }
@@ -111,12 +122,18 @@ impl NodeState {
             let Some(instance) = self.instances.get_mut(id) else {
                 return crate::json! { "id" => id, "phase" => "missing" };
             };
+            let mut exit_code: Option<i32> = None;
             if let Some(child) = instance.child.as_mut() {
                 match child.try_wait() {
                     Ok(None) => alive = true,
-                    Ok(Some(_)) => instance.child = None,
+                    Ok(Some(status)) => exit_code = Some(status.code().unwrap_or(-1)),
                     Err(_) => alive = true,
                 }
+            }
+            if exit_code.is_some() {
+                // 0.2.4：进程自己退出（崩溃 / 手动结束后台）也要在控制台留痕。
+                instance.child = None;
+                crate::console::handle(&instance.console).mark_exited(exit_code);
             }
             crate::json! {
                 "id" => instance.meta.id.as_str(),
@@ -186,27 +203,42 @@ impl NodeState {
         let bin = server_binary(&self.config)?;
         let logs = dir.join("logs");
         fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
-        let log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(logs.join("node-supervisor.log"))
-            .map_err(|e| format!("打开日志失败: {e}"))?;
+        let log = open_supervisor_log(&logs)?;
         let mut command = Command::new(&bin);
+        // 0.2.4：三条管道全部接给实例控制台，stdout / stderr 由后台线程实时读取，
+        // stdin 保留为可写句柄，面板输入的命令真正送进服务端进程。
         command
             .current_dir(&dir)
             .env("RUST_BACKTRACE", "1")
-            .stdin(Stdio::null())
-            .stdout(log.try_clone().map_err(|e| e.to_string())?)
-            .stderr(log);
-        let child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command
             .spawn()
             .map_err(|e| format!("启动 {} 失败: {e}", bin.display()))?;
         let pid = child.id();
         let _ = fs::write(dir.join("node.pid"), pid.to_string());
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "无法接管进程 stdin".to_owned())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "无法接管进程 stdout".to_owned())?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| "无法接管进程 stderr".to_owned())?;
         let instance = self
             .instances
             .get_mut(id)
             .ok_or_else(|| "实例不存在".to_owned())?;
+        crate::console::handle(&instance.console).push(
+            "sys",
+            format!("—— 启动实例 {}（{}）——", instance.meta.name, bin.display()),
+        );
+        crate::console::attach(&instance.console, pid, stdin, stdout, stderr, Some(log));
         instance.child = Some(child);
         instance.started_at = Some(now_secs());
         Ok(())
@@ -225,12 +257,20 @@ impl NodeState {
             return Err("实例未运行".into());
         }
         let deadline = Instant::now() + Duration::from_secs(10);
+        let mut exit_code: Option<i32> = None;
+        let mut forced = false;
         loop {
-            let done = self
-                .instances
-                .get_mut(id)
-                .and_then(|instance| instance.child.as_mut())
-                .map_or(true, |child| matches!(child.try_wait(), Ok(Some(_))));
+            let done = match self.instances.get_mut(id).and_then(|instance| instance.child.as_mut()) {
+                None => true,
+                Some(child) => match child.try_wait() {
+                    Ok(Some(status)) => {
+                        exit_code = status.code();
+                        true
+                    }
+                    Ok(None) => false,
+                    Err(_) => false,
+                },
+            };
             if done {
                 break;
             }
@@ -239,6 +279,7 @@ impl NodeState {
                     let _ = child.kill();
                     let _ = child.wait();
                 }
+                forced = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -246,6 +287,9 @@ impl NodeState {
         if let Some(instance) = self.instances.get_mut(id) {
             instance.child = None;
             instance.started_at = None;
+            // 0.2.4：停止后立刻在控制台体现，面板无需等下一次状态轮询。
+            let code = if forced { Some(-1) } else { exit_code };
+            crate::console::handle(&instance.console).mark_exited(code);
         }
         let _ = fs::remove_file(self.instance_dir(id).join("node.pid"));
         Ok(())
@@ -350,6 +394,7 @@ impl NodeState {
                 meta: meta.clone(),
                 child: None,
                 started_at: None,
+                console: Console::shared(),
             },
         );
         Ok(meta)
@@ -632,6 +677,38 @@ impl NodeState {
         String::new()
     }
 
+    /* ---------------- 0.2.4 实例控制台 ---------------- */
+
+    fn console_of(&self, id: &str) -> Result<Arc<Mutex<Console>>, String> {
+        self.instances
+            .get(id)
+            .map(|instance| Arc::clone(&instance.console))
+            .ok_or_else(|| "实例不存在".to_owned())
+    }
+
+    /// 增量拉取控制台：返回 `since` 之后的新行与当前进程状态。
+    pub fn console_snapshot(&self, id: &str, since: u64, limit: usize) -> Result<Json, String> {
+        let shared = self.console_of(id)?;
+        let mut value = crate::console::handle(&shared).snapshot(since, limit);
+        if let Json::Obj(object) = &mut value {
+            object.insert("id".to_owned(), Json::Str(id.to_owned()));
+        }
+        Ok(value)
+    }
+
+    /// 把一行命令写进实例进程 stdin；未运行时明确报错，不做假回显。
+    pub fn console_command(&self, id: &str, line: &str) -> Result<Json, String> {
+        let shared = self.console_of(id)?;
+        let mut console = crate::console::handle(&shared);
+        console.command(line)
+    }
+
+    pub fn console_clear(&self, id: &str) -> Result<Json, String> {
+        let shared = self.console_of(id)?;
+        let seq = crate::console::handle(&shared).clear();
+        Ok(crate::json! { "ok" => true, "id" => id, "seq" => seq })
+    }
+
     pub fn list_files(&self, id: &str, relative: &str) -> Result<Json, String> {
         let dir = safe_child(&self.instance_dir(id), relative)?;
         if !dir.exists() {
@@ -703,6 +780,38 @@ fn safe_child(base: &Path, relative: &str) -> Result<PathBuf, String> {
         return Err("路径越界".into());
     }
     Ok(target)
+}
+
+/// 打开实例的 supervisor 日志。文件过大先清掉重来，避免长跑实例把日志堆到几十 MB
+/// 导致面板每次读日志都吃满内存。
+fn open_supervisor_log(logs: &Path) -> Result<File, String> {
+    let path = logs.join("node-supervisor.log");
+    if let Ok(metadata) = fs::metadata(&path) {
+        if metadata.len() > SUPERVISOR_LOG_LIMIT {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|error| format!("打开日志失败: {error}"))
+}
+
+/// 加载已有实例时，把上一次运行的 supervisor 日志尾部回放进控制台缓冲，
+/// 这样刚打开面板 / 重启节点后也能立刻看到历史输出；实时输出仍由管道线程追加。
+fn replay_console(dir: &Path, console: &Arc<Mutex<Console>>) {
+    let Ok(text) = fs::read_to_string(dir.join("logs").join("node-supervisor.log")) else {
+        return;
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(200);
+    if start >= lines.len() {
+        return;
+    }
+    let mut guard = crate::console::handle(console);
+    guard.replay("sys", &["—— 以下为上次运行的日志回放（node-supervisor.log 尾部）——"]);
+    guard.replay("out", &lines[start..]);
 }
 
 fn make_id(name: &str) -> String {

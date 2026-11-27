@@ -1,8 +1,9 @@
-//! MC Node：MCSManager / Pterodactyl 式的节点面板，管理 Rust 写的 Pumpkin 26.3 服务端。
+﻿//! MC Node：MCSManager / Pterodactyl 式的节点面板，管理 Rust 写的 Pumpkin 26.3 服务端。
 //! 单进程、零外部依赖、无异步运行时，可用 rustc 直接交叉编译到 Android。
 
 mod api;
 mod config;
+mod console;
 mod files;
 mod http;
 mod json;
@@ -20,7 +21,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-pub const VERSION: &str = "0.2.3";
+pub const VERSION: &str = "0.2.4";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

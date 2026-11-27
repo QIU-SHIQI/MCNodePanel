@@ -233,6 +233,9 @@
     actionButton(actions, '重启', 'ghost', function () {
       act(item.id, 'restart');
     });
+    actionButton(actions, '控制台', 'primary', function () {
+      openConsole(item);
+    });
     actionButton(actions, '日志', 'ghost', function () {
       showLogs(item);
     });
@@ -323,6 +326,282 @@
       await ask({ title: '日志 · ' + (item.name || item.id), message: text, onlyOk: true, confirmText: '关闭' });
     } catch (error) {
       toast(error.message, true);
+    }
+  }
+
+  /* ---------------- 0.2.4 实例控制台 ---------------- */
+  // 后端每个实例持有自己的 stdout / stderr 环形缓冲与 stdin 句柄，
+  // 这里只做增量拉取（since 游标）+ 命令下发，不做任何本地伪造日志。
+
+  var consoleView = {
+    id: '',
+    name: '',
+    seq: 0,
+    timer: null,
+    autoScroll: true,
+    phase: '',
+    busy: false
+  };
+
+  function consoleBase() {
+    return '/api/instances/' + encodeURIComponent(consoleView.id) + '/console';
+  }
+
+  function openConsole(item) {
+    consoleView.id = item.id;
+    consoleView.name = item.name || item.id;
+    consoleView.seq = 0;
+    consoleView.phase = '';
+    $('console-title').textContent = '控制台 · ' + consoleView.name;
+    $('console-meta').textContent = 'ID ' + item.id;
+    $('console-output').textContent = '';
+    $('console-command').value = '';
+    setConsoleDisabled(true);
+    setConsolePhase('connecting', null);
+    show($('console'));
+    pollConsole().then(startConsolePolling);
+  }
+
+  function closeConsole() {
+    stopConsolePolling();
+    consoleView.id = '';
+    consoleView.seq = 0;
+    hide($('console'));
+  }
+
+  function startConsolePolling() {
+    stopConsolePolling();
+    // 1.2 秒一轮短轮询：延迟够低，又不会把 WebView 和 Node 主线程压满。
+    consoleView.timer = window.setInterval(pollConsole, 1200);
+  }
+
+  function stopConsolePolling() {
+    if (consoleView.timer) {
+      window.clearInterval(consoleView.timer);
+      consoleView.timer = null;
+    }
+  }
+
+  async function pollConsole() {
+    if (!consoleView.id) {
+      return;
+    }
+    var id = consoleView.id;
+    try {
+      var data = await api('GET', consoleBase() + '?since=' + consoleView.seq);
+      if (id !== consoleView.id) {
+        // 期间已切到别的实例，丢弃这次返回，避免串实例。
+        return;
+      }
+      if (!data) {
+        return;
+      }
+      appendConsoleLines(data.lines || []);
+      if (typeof data.seq === 'number' && data.seq > consoleView.seq) {
+        consoleView.seq = data.seq;
+      }
+      setConsolePhase(data.phase, data);
+    } catch (error) {
+      if (id !== consoleView.id) {
+        return;
+      }
+      setConsolePhase('disconnected', null);
+      $('console-meta').textContent = '读取失败：' + error.message;
+      setConsoleDisabled(true);
+    }
+  }
+
+  function appendConsoleLines(lines) {
+    if (!lines || !lines.length) {
+      return;
+    }
+    var output = $('console-output');
+    var stick = consoleView.autoScroll || isConsoleAtBottom(output);
+    var fragment = document.createDocumentFragment();
+    lines.forEach(function (line) {
+      var row = document.createElement('span');
+      row.className = 'console-line ' + (line.stream || 'out');
+      row.textContent = line.text === '' ? ' ' : String(line.text);
+      fragment.appendChild(row);
+    });
+    output.appendChild(fragment);
+    // DOM 节点上限：环形缓冲本身最多 800 行，这里留余量防长时间挂着页面堆积。
+    while (output.childNodes.length > 1600) {
+      output.removeChild(output.firstChild);
+    }
+    if (stick) {
+      output.scrollTop = output.scrollHeight;
+    }
+  }
+
+  function isConsoleAtBottom(node) {
+    return node.scrollHeight - node.scrollTop - node.clientHeight < 48;
+  }
+
+  function setConsolePhase(phase, data) {
+    var pill = $('console-state');
+    var label = '未知';
+    var variant = 'stopped';
+    if (phase === 'running') {
+      label = '运行中';
+      variant = 'running';
+    } else if (phase === 'exited') {
+      label = '进程已退出';
+    } else if (phase === 'stopped') {
+      label = '已停止';
+    } else if (phase === 'connecting') {
+      label = '连接中';
+      variant = 'running';
+    } else if (phase === 'disconnected') {
+      label = '连接断开';
+    }
+    pill.textContent = label;
+    pill.className = 'pill ' + variant;
+
+    var previous = consoleView.phase;
+    consoleView.phase = phase;
+    if (previous === 'running' && phase === 'exited') {
+      toast('实例进程已退出，控制台已断开', true);
+    }
+
+    if (data) {
+      var bits = ['ID ' + consoleView.id];
+      if (data.pid) {
+        bits.push('pid ' + data.pid);
+      }
+      if (data.exit_code !== null && data.exit_code !== undefined) {
+        bits.push('exit code ' + data.exit_code);
+      }
+      bits.push('缓冲 ' + (data.capacity || 800) + ' 行');
+      if (data.dropped) {
+        bits.push('已滚动丢弃 ' + data.dropped + ' 行');
+      }
+      $('console-meta').textContent = bits.join(' · ');
+      setConsoleDisabled(data.running !== true);
+    } else {
+      setConsoleDisabled(true);
+    }
+  }
+
+  function setConsoleDisabled(disabled) {
+    var input = $('console-command');
+    var send = $('console-send');
+    if (!input || !send) {
+      return;
+    }
+    input.disabled = disabled;
+    send.disabled = disabled;
+    input.placeholder = disabled
+      ? '实例未运行，无法发送命令'
+      : '输入要写入服务端 stdin 的命令，回车发送（如 list / say hello）';
+  }
+
+  async function sendConsoleCommand() {
+    if (consoleView.busy || !consoleView.id) {
+      return;
+    }
+    var input = $('console-command');
+    var line = input.value.trim();
+    if (!line) {
+      return;
+    }
+    consoleView.busy = true;
+    try {
+      await api('POST', consoleBase(), { line: line });
+      input.value = '';
+      await pollConsole();
+    } catch (error) {
+      toast('命令发送失败：' + error.message, true);
+    } finally {
+      consoleView.busy = false;
+    }
+  }
+
+  async function clearConsole() {
+    if (!consoleView.id) {
+      return;
+    }
+    try {
+      var data = await api('POST', consoleBase() + '/clear');
+      $('console-output').textContent = '';
+      consoleView.seq = data && typeof data.seq === 'number' ? data.seq : 0;
+      await pollConsole();
+    } catch (error) {
+      toast('清空失败：' + error.message, true);
+    }
+  }
+
+  function toggleConsoleScroll(button) {
+    consoleView.autoScroll = !consoleView.autoScroll;
+    button.textContent = '自动滚动：' + (consoleView.autoScroll ? '开' : '关');
+    if (consoleView.autoScroll) {
+      var output = $('console-output');
+      output.scrollTop = output.scrollHeight;
+    }
+  }
+
+  /* ---------------- 0.2.4 明暗主题 ---------------- */
+  // 三种模式轮换：跟随系统 → 浅色 → 深色。手动选择写入 localStorage，
+  // 重启面板仍生效；所有颜色走 CSS 变量，不加载任何外部字体或 CDN。
+
+  var THEME_KEY = 'mc-node-theme';
+  var THEME_MODES = ['system', 'light', 'dark'];
+  var THEME_LABELS = { system: '跟随系统', light: '浅色', dark: '深色' };
+
+  function readThemeMode() {
+    try {
+      var saved = window.localStorage.getItem(THEME_KEY);
+      return THEME_MODES.indexOf(saved) >= 0 ? saved : 'system';
+    } catch (error) {
+      return 'system';
+    }
+  }
+
+  function systemPrefersDark() {
+    return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  }
+
+  function applyTheme(mode) {
+    var next = THEME_MODES.indexOf(mode) >= 0 ? mode : 'system';
+    var resolved = next === 'system' ? (systemPrefersDark() ? 'dark' : 'light') : next;
+    var root = document.documentElement;
+    root.setAttribute('data-theme', resolved);
+    root.setAttribute('data-theme-mode', next);
+    var button = $('theme-toggle');
+    if (button) {
+      button.textContent = '主题：' + THEME_LABELS[next];
+      button.title = '当前：' + THEME_LABELS[next] + '（点击切换 跟随系统 / 浅色 / 深色）';
+    }
+    try {
+      window.localStorage.setItem(THEME_KEY, next);
+    } catch (error) {
+      // 隐私模式下 localStorage 不可写：本次会话内仍然生效，只是不持久化。
+    }
+  }
+
+  function cycleTheme() {
+    var current = document.documentElement.getAttribute('data-theme-mode') || readThemeMode();
+    var index = THEME_MODES.indexOf(current);
+    var next = THEME_MODES[(index + 1) % THEME_MODES.length];
+    applyTheme(next);
+    toast('主题已切换为' + THEME_LABELS[next]);
+  }
+
+  function initTheme() {
+    applyTheme(readThemeMode());
+    if (!window.matchMedia) {
+      return;
+    }
+    var query = window.matchMedia('(prefers-color-scheme: dark)');
+    var onChange = function () {
+      if ((document.documentElement.getAttribute('data-theme-mode') || 'system') === 'system') {
+        applyTheme('system');
+      }
+    };
+    if (query.addEventListener) {
+      query.addEventListener('change', onChange);
+    } else if (query.addListener) {
+      query.addListener(onChange);
     }
   }
 
@@ -1153,6 +1432,21 @@
   /* ---------------- 启动 ---------------- */
 
   function bind() {
+    $('theme-toggle').onclick = cycleTheme;
+
+    $('console-close').onclick = closeConsole;
+    $('console-clear').onclick = clearConsole;
+    $('console-send').onclick = sendConsoleCommand;
+    $('console-autoscroll').onclick = function (event) {
+      toggleConsoleScroll(event.currentTarget);
+    };
+    $('console-command').onkeydown = function (event) {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        sendConsoleCommand();
+      }
+    };
+
     $('refresh').onclick = function () {
       loadStatus();
       loadNet();
@@ -1222,6 +1516,7 @@
   }
 
   function start() {
+    initTheme();
     bind();
     initLan();
     loadStatus();

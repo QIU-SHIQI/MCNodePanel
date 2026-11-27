@@ -316,6 +316,54 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
             Response::json(200, &crate::json! { "id" => *id, "text" => text.as_str() })
         }
 
+        // 0.2.4：实例控制台。GET 走 since 增量拉取，POST 把一行命令写进进程 stdin。
+        ["api", "instances", id, "console"] if request.method == "GET" => {
+            let since = request
+                .param("since")
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0);
+            let limit = request
+                .param("limit")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(0);
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            match state.console_snapshot(id, since, limit) {
+                Ok(value) => Response::json(200, &value),
+                Err(error) => Response::error(404, &error),
+            }
+        }
+
+        ["api", "instances", id, "console"] if request.method == "POST" => {
+            let body = json::parse(&request.body).unwrap_or(Json::Null);
+            let line = body
+                .get("line")
+                .and_then(Json::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            match state.console_command(id, &line) {
+                Ok(value) => Response::json(200, &value),
+                Err(error) => Response::error(409, &error),
+            }
+        }
+
+        ["api", "instances", id, "console", "clear"] if request.method == "POST" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            match state.console_clear(id) {
+                Ok(value) => Response::json(200, &value),
+                Err(error) => Response::error(404, &error),
+            }
+        }
+
         ["api", "instances", id, "files"] if request.method == "GET" => {
             let relative = request.param("path").unwrap_or_default();
             let state = match lock_state(shared) {

@@ -1,6 +1,6 @@
-[package]
+﻿[package]
 name = "mc-node"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2021"
 publish = false
 description = "MCSManager-style node panel for Rust Minecraft servers (Horizon 26.3)"
