@@ -119,6 +119,13 @@ jobs:
             echo "::error::libmcnode.so 内未找到面板资源，include_str! 可能未生效"
             exit 1
           fi
+          # 0.3.0：白名单与 Horizon mods 路由必须真的编进 ELF。
+          for token in '/whitelist' 'horizon-mods.txt' 'enforce-whitelist'; do
+            if ! grep -qa "$token" ci-build/lib/arm64-v8a/libmcnode.so; then
+              echo "::error::libmcnode.so 内缺少 0.3.0 标记 $token"
+              exit 1
+            fi
+          done
           # 免令牌改造后的标记：后端与前端都不应再出现 authorized / Bearer 提示。
           if grep -qa 'urls_with_token' ci-build/lib/arm64-v8a/libmcnode.so; then
             echo "::warning::libmcnode.so 内仍出现 urls_with_token 字样，请确认令牌机制已彻底移除"

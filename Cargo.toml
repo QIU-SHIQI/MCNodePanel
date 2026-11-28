@@ -1,5 +1,5 @@
 [workspace]
-members = ["server-android", "mc-node"]
+members = ["mc-node"]
 resolver = "2"
 
 [profile.release]

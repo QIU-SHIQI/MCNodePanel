@@ -18,7 +18,12 @@ pub struct NodeConfig {
     pub server_bin: String,
     pub engine_bin: String,
     pub resources_dir: String,
+    /// 0.2.6 起可选服务端引擎："horizon"（默认）或 "pumpkin"（回退开关）。
+    /// 这是节点级默认值，0.2.8 起实例自带 engine 字段，创建后不再受它影响。
+    pub engine: String,
     pub autostart: bool,
+    /// 0.2.8：Fabric（Java 版）实例的 -Xmx 上限，单位 MB。
+    pub jvm_xmx_mb: u32,
 }
 
 impl Default for NodeConfig {
@@ -29,8 +34,22 @@ impl Default for NodeConfig {
             server_bin: String::new(),
             engine_bin: String::new(),
             resources_dir: String::new(),
+            engine: "horizon".into(),
             autostart: true,
+            jvm_xmx_mb: 1536,
         }
+    }
+}
+
+impl NodeConfig {
+    /// 是否使用 Horizon 引擎。缺省（旧 node.toml 没写 engine）也走 Horizon。
+    pub fn horizon(&self) -> bool {
+        !self.engine.eq_ignore_ascii_case("pumpkin")
+    }
+
+    /// 0.2.8：Fabric 实例的 -Xmx 上限（MB），默认 1536MB。
+    pub fn jvm_xmx_mb(&self) -> u32 {
+        self.jvm_xmx_mb.clamp(512, 8192)
     }
 }
 
@@ -53,8 +72,18 @@ impl NodeConfig {
         if let Some(value) = table.get("resources_dir").and_then(Value::as_str) {
             config.resources_dir = value.to_owned();
         }
+        if let Some(value) = table.get("engine").and_then(Value::as_str) {
+            if !value.trim().is_empty() {
+                config.engine = value.trim().to_owned();
+            }
+        }
         if let Some(value) = table.get("autostart").and_then(Value::as_bool) {
             config.autostart = value;
+        }
+        if let Some(value) = table.get("jvm_xmx_mb").and_then(Value::as_i64) {
+            if value >= 512 {
+                config.jvm_xmx_mb = value as u32;
+            }
         }
         config
     }
@@ -69,13 +98,17 @@ impl NodeConfig {
              server_bin = \"{}\"\n\
              engine_bin = \"{}\"\n\
              resources_dir = \"{}\"\n\
-             autostart = {}\n",
+             engine = \"{}\"\n\
+             autostart = {}\n\
+             jvm_xmx_mb = {}\n",
             escape(&self.bind),
             escape(&self.data_dir),
             escape(&self.server_bin),
             escape(&self.engine_bin),
             escape(&self.resources_dir),
+            escape(&self.engine),
             self.autostart,
+            self.jvm_xmx_mb,
         )
     }
 }
@@ -93,6 +126,19 @@ pub struct InstanceMeta {
     pub bedrock_port: u16,
     pub autostart: bool,
     pub created: u64,
+    /// 0.2.8 起区分引擎：fabric（Java 版）/ horizon（Rust 版）。
+    pub engine: String,
+    /// 引擎对应的游戏版本：Fabric 取用户所选，Horizon 固定 26.3。
+    pub game_version: String,
+    /// Fabric Loader 版本，随实例固化下来，重启后不随 meta 最新版漂移。
+    pub loader_version: String,
+    /// Fabric Installer 版本，同上。
+    pub installer_version: String,
+    /// 0.2.9 起记录实例使用的 Java 大版本（17/21/25），决定用哪个随包 JRE。
+    pub java_version: u32,
+    /// 0.5.3：实例存放位置的父目录（空 = 默认 instances 目录）。
+    /// 相对路径按节点根解析；绝对路径必须落在允许的存储根内。
+    pub storage_dir: String,
 }
 
 impl InstanceMeta {
@@ -108,6 +154,12 @@ impl InstanceMeta {
             "bedrock_port" => self.bedrock_port,
             "autostart" => self.autostart,
             "created" => self.created,
+            "engine" => self.engine.as_str(),
+            "game_version" => self.game_version.as_str(),
+            "loader_version" => self.loader_version.as_str(),
+            "installer_version" => self.installer_version.as_str(),
+            "java_version" => self.java_version,
+            "storage_dir" => self.storage_dir.as_str(),
         }
     }
 
@@ -140,6 +192,35 @@ impl InstanceMeta {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true),
             created: number("created").unwrap_or(0),
+            // 0.2.7 及更早的 node.json 没有这两个字段，一律按 Rust(Horizon) 26.3 处理。
+            engine: value
+                .get("engine")
+                .and_then(|v| v.as_str())
+                .unwrap_or(crate::fabric::HORIZON_ENGINE)
+                .to_owned(),
+            game_version: value
+                .get("game_version")
+                .and_then(|v| v.as_str())
+                .unwrap_or(crate::fabric::HORIZON_VERSION)
+                .to_owned(),
+            loader_version: value
+                .get("loader_version")
+                .and_then(|v| v.as_str())
+                .unwrap_or(crate::fabric::DEFAULT_LOADER)
+                .to_owned(),
+            installer_version: value
+                .get("installer_version")
+                .and_then(|v| v.as_str())
+                .unwrap_or(crate::fabric::DEFAULT_INSTALLER)
+                .to_owned(),
+            // 0.2.8 及更早的 node.json 没有该字段，读回 0 后按 game_version 推导。
+            java_version: number("java_version").unwrap_or(0) as u32,
+            // 0.5.3 及更早的 node.json 没有该字段，空串 = 默认 instances 目录。
+            storage_dir: value
+                .get("storage_dir")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned(),
         })
     }
 }
@@ -156,6 +237,19 @@ pub struct CreateRequest {
     pub autostart: bool,
     /// 0.2.3 起可由用户指定；0 表示让节点随机分配一个未占用端口。
     pub game_port: u16,
+    /// 0.2.8 起引擎可选：fabric / horizon。
+    pub engine: String,
+    /// Fabric 为用户选定的游戏版本；Horizon 忽略该值，固定 26.3。
+    pub game_version: String,
+    /// Fabric Loader 版本，空串表示取默认最新稳定版。
+    pub loader_version: String,
+    /// Fabric Installer 版本，空串表示取默认最新稳定版。
+    pub installer_version: String,
+    /// 实例使用的 Java 大版本（17/21/25）；0 表示按 game_version 自动推导。
+    pub java_version: u32,
+    /// 0.5.3：实例存放位置的父目录。空 = 默认（节点根/data_dir）。
+    /// 允许相对节点根的子路径（如 `servers`），或应用私有/共享存储内的绝对路径。
+    pub storage_dir: String,
 }
 
 impl Default for CreateRequest {
@@ -170,6 +264,12 @@ impl Default for CreateRequest {
             online_mode: false,
             autostart: true,
             game_port: 0,
+            engine: crate::fabric::HORIZON_ENGINE.to_owned(),
+            game_version: crate::fabric::HORIZON_VERSION.to_owned(),
+            loader_version: crate::fabric::DEFAULT_LOADER.to_owned(),
+            installer_version: crate::fabric::DEFAULT_INSTALLER.to_owned(),
+            java_version: 0,
+            storage_dir: String::new(),
         }
     }
 }
@@ -203,6 +303,35 @@ impl CreateRequest {
         }
         if let Some(v) = value.get("game_port").and_then(|v| v.as_u64()) {
             request.game_port = v as u16;
+        }
+        if let Some(v) = value.get("engine").and_then(|v| v.as_str()) {
+            let trimmed = v.trim();
+            if trimmed.eq_ignore_ascii_case(crate::fabric::FABRIC_ENGINE) {
+                request.engine = crate::fabric::FABRIC_ENGINE.to_owned();
+            } else if trimmed.eq_ignore_ascii_case(crate::fabric::HORIZON_ENGINE) {
+                request.engine = crate::fabric::HORIZON_ENGINE.to_owned();
+            }
+        }
+        if let Some(v) = value.get("game_version").and_then(|v| v.as_str()) {
+            if !v.trim().is_empty() {
+                request.game_version = v.trim().to_owned();
+            }
+        }
+        if let Some(v) = value.get("java_version").and_then(|v| v.as_u64()) {
+            request.java_version = v as u32;
+        }
+        if let Some(v) = value.get("loader_version").and_then(|v| v.as_str()) {
+            if !v.trim().is_empty() {
+                request.loader_version = v.trim().to_owned();
+            }
+        }
+        if let Some(v) = value.get("installer_version").and_then(|v| v.as_str()) {
+            if !v.trim().is_empty() {
+                request.installer_version = v.trim().to_owned();
+            }
+        }
+        if let Some(v) = value.get("storage_dir").and_then(|v| v.as_str()) {
+            request.storage_dir = v.trim().to_owned();
         }
         request
     }

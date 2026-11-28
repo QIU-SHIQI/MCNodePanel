@@ -184,6 +184,12 @@ impl From<i32> for Json {
     }
 }
 
+impl From<f64> for Json {
+    fn from(value: f64) -> Self {
+        Json::Num(value)
+    }
+}
+
 impl<T: Into<Json>> From<Vec<T>> for Json {
     fn from(values: Vec<T>) -> Self {
         Json::Arr(values.into_iter().map(Into::into).collect())

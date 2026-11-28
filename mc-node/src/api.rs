@@ -36,6 +36,7 @@ fn empty(status: u16) -> Response {
         status,
         content_type: "text/plain; charset=utf-8",
         body: Vec::new(),
+        body_file: None,
         headers: Vec::new(),
     }
 }
@@ -88,7 +89,121 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
             Response::json(200, &crate::status(&mut state))
         }
 
+        // 0.2.8：引擎清单与 JRE 运行时状态（Fabric 面板用）。
+        ["api", "engines"] if request.method == "GET" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            crate::fabric_api::engines(&state)
+        }
+
+        ["api", "runtime"] if request.method == "GET" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            crate::fabric_api::runtime(&state)
+        }
+
+        // 0.5.3：手机资源实时监测（运行内存 / 存储空间 / 节点与 Java 进程内存）。
+        ["api", "metrics"] if request.method == "GET" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            Response::json(200, &crate::metrics::snapshot(&state.root))
+        }
+
+        // 0.5.3：创建实例时可选的存放位置清单。
+        ["api", "storage-roots"] if request.method == "GET" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            let data_dir = crate::config::resolve_path(&state.root, &state.config.data_dir);
+            Response::json(
+                200,
+                &crate::json! {
+                    "root" => state.root.display().to_string(),
+                    "data_dir" => data_dir.display().to_string(),
+                    "external" => std::env::var("MC_NODE_EXTERNAL_DIR").unwrap_or_default(),
+                    "shared" => "/storage/emulated/0",
+                    "shared_ready" => std::path::Path::new("/storage/emulated/0").is_dir(),
+                },
+            )
+        }
+
+        ["api", "instances", id, "fabric"] if request.method == "GET" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            crate::fabric_api::instance_state(&state, id)
+        }
+
+        ["api", "instances", id, "fabric", "jar"] if request.method == "POST" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            crate::fabric_api::upload_jar(&state, id, &request.body)
+        }
+
+        // 0.4.3：手动设置启动文件（jar / 主类 / game jar / classpath / JVM 参数）。
+        ["api", "instances", id, "launch"] if request.method == "GET" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            crate::fabric_api::launch_get(&state, id)
+        }
+
+        ["api", "instances", id, "launch"] if request.method == "POST" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            crate::fabric_api::launch_set(&state, id, &request.body)
+        }
+
         ["api", "net"] if request.method == "GET" => net_info(shared),
+
+        // ---- 0.5.0：联网状态 / Fabric 在线搭建 / Android 兼容修复 ----
+        ["api", "net", "probe"] if request.method == "GET" => {
+            Response::json(200, &crate::setup::network_status())
+        }
+
+        ["api", "setup", "versions"] if request.method == "GET" => {
+            Response::json(200, &crate::setup::versions())
+        }
+
+        ["api", "setup", "status"] if request.method == "GET" => {
+            let id = request.param("task").unwrap_or_default();
+            match crate::setup::status(&id) {
+                Some(value) => Response::json(200, &value),
+                None => Response::error(404, "搭建任务不存在或已被清理"),
+            }
+        }
+
+        ["api", "instances", id, "setup"] if request.method == "POST" => {
+            start_setup(shared, id, &request.body)
+        }
+
+        ["api", "instances", id, "compat"] if request.method == "GET" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            if !state.instances.contains_key(*id) {
+                return Response::error(404, "实例不存在");
+            }
+            Response::json(200, &crate::compat::status(&state.instance_dir(id)))
+        }
+
+        ["api", "instances", id, "compat"] if request.method == "POST" => {
+            compat_action(shared, id, &request.body)
+        }
 
         ["api", "instances"] if request.method == "POST" => {
             let body = match json::parse(&request.body) {
@@ -140,26 +255,34 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
             control(shared, id, "restart")
         }
 
-        // 0.2.3：pumpkin.toml 全量图形化配置（schema + 当前值 + 未知键）。
+        // 0.5.1：面板配置绑定到实例真实的配置文件。Fabric / Horizon 用
+        // server.properties，Pumpkin 回退实例用 pumpkin.toml；schema 与当前值
+        // 每次都实时读磁盘，面板不再缓存一份会漂移的数据。
         ["api", "instances", id, "config"] if request.method == "GET" => {
             let state = match lock_state(shared) {
                 Ok(state) => state,
                 Err(response) => return response,
             };
-            if !state.instances.contains_key(*id) {
+            let Some(instance) = state.instances.get(*id) else {
                 return Response::error(404, "实例不存在");
-            }
-            let dir = state.instance_dir(id);
-            let text = match std::fs::read_to_string(dir.join("pumpkin.toml")) {
-                Ok(text) => text,
-                Err(_) => crate::pumpkin::default_template("Pumpkin 26.3 默认配置"),
             };
+            let dir = state.instance_dir(id);
+            let file = crate::config_sync::config_file(&dir);
+            let disk_port = crate::config_sync::disk_game_port(&dir);
             Response::json(
                 200,
                 &crate::json! {
                     "id" => *id,
-                    "file" => "pumpkin.toml",
-                    "schema" => crate::pumpkin::describe(&text),
+                    "file" => file,
+                    "port_key" => crate::config_sync::port_key(&dir),
+                    "synced" => disk_port
+                        .map(|port| port == instance.meta.game_port)
+                        .unwrap_or(true),
+                    "disk_port" => Json::Num(
+                        disk_port.unwrap_or(instance.meta.game_port) as f64
+                    ),
+                    "panel_port" => Json::Num(instance.meta.game_port as f64),
+                    "schema" => crate::config_sync::describe(&dir),
                 },
             )
         }
@@ -169,15 +292,95 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
                 Ok(value) => value,
                 Err(error) => return Response::error(400, &format!("请求格式错误: {error}")),
             };
+            let Some(updates) = body.get("updates").and_then(Json::as_object) else {
+                return Response::error(400, "缺少 updates 字段");
+            };
+            let updates = updates.clone();
+            let mut state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            let dir = state.instance_dir(id);
+            let Some(instance) = state.instances.get_mut(*id) else {
+                return Response::error(404, "实例不存在");
+            };
+            match crate::config_sync::apply_updates(&dir, &mut instance.meta, &updates) {
+                Ok(result) => {
+                    instance.config_fingerprint = crate::config_sync::fingerprint(&dir);
+                    Response::json(200, &result)
+                }
+                Err(error) => Response::error(400, &error),
+            }
+        }
+
+        // 0.5.1：面板数据 ↔ 配置文件绑定同步（差异报告 + 双向一键同步）。
+        ["api", "instances", id, "sync"] if request.method == "GET" => {
             let state = match lock_state(shared) {
                 Ok(state) => state,
                 Err(response) => return response,
             };
-            if !state.instances.contains_key(*id) {
+            let Some(instance) = state.instances.get(*id) else {
                 return Response::error(404, "实例不存在");
-            }
-            match save_config(&state.instance_dir(id), &body) {
-                Ok(result) => Response::json(200, &result),
+            };
+            let dir = state.instance_dir(id);
+            Response::json(
+                200,
+                &crate::config_sync::sync_status(&dir, &instance.meta),
+            )
+        }
+
+        ["api", "instances", id, "sync"] if request.method == "POST" => {
+            let body = match json::parse(&request.body) {
+                Ok(value) => value,
+                Err(error) => return Response::error(400, &format!("请求格式错误: {error}")),
+            };
+            let direction = body
+                .get("direction")
+                .and_then(Json::as_str)
+                .unwrap_or("from-disk")
+                .to_owned();
+            let mut state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            let dir = state.instance_dir(id);
+            let outcome: Result<Vec<String>, String> = {
+                let Some(instance) = state.instances.get_mut(*id) else {
+                    return Response::error(404, "实例不存在");
+                };
+                if direction == "to-disk" {
+                    crate::config_sync::sync_to_disk(&dir, &instance.meta)
+                } else {
+                    Ok(crate::config_sync::sync_from_disk(
+                        &dir,
+                        &mut instance.meta,
+                    ))
+                }
+            };
+            match outcome {
+                Ok(changes) => {
+                    if let Some(instance) = state.instances.get_mut(*id) {
+                        instance.config_fingerprint = crate::config_sync::fingerprint(&dir);
+                    }
+                    let status = state
+                        .instances
+                        .get(*id)
+                        .map(|instance| {
+                            crate::config_sync::sync_status(&dir, &instance.meta)
+                        })
+                        .unwrap_or_else(Json::obj);
+                    Response::json(
+                        200,
+                        &crate::json! {
+                            "ok" => true,
+                            "direction" => direction.as_str(),
+                            "changes" => Json::Arr(
+                                changes.into_iter().map(Json::Str).collect()
+                            ),
+                            "status" => status,
+                        },
+                    )
+                }
                 Err(error) => Response::error(400, &error),
             }
         }
@@ -191,6 +394,8 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
             let Some(instance) = state.instances.get(*id) else {
                 return Response::error(404, "实例不存在");
             };
+            let dir = state.instance_dir(id);
+            let disk_port = crate::config_sync::disk_game_port(&dir);
             Response::json(
                 200,
                 &crate::json! {
@@ -200,6 +405,14 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
                     "bedrock_port" => instance.meta.bedrock_port,
                     "panel_port" => instance.meta.panel_port,
                     "running" => instance.child.is_some(),
+                    "file" => crate::config_sync::config_file(&dir),
+                    "port_key" => crate::config_sync::port_key(&dir),
+                    "disk_port" => Json::Num(
+                        disk_port.unwrap_or(instance.meta.game_port) as f64
+                    ),
+                    "synced" => disk_port
+                        .map(|port| port == instance.meta.game_port)
+                        .unwrap_or(true),
                 },
             )
         }
@@ -525,6 +738,370 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
             }
         }
 
+        // 0.3.3：分块上传。玩家把电脑上装好的整份服务端目录传进实例目录。
+        // 单请求 base64 装不下上百 MB 的 libraries/，按 offset 顺序追加写盘。
+        ["api", "instances", id, "upload-chunk"] if request.method == "POST" => {
+            let body = match json::parse(&request.body) {
+                Ok(value) => value,
+                Err(error) => return Response::error(400, &format!("请求格式错误: {error}")),
+            };
+            let relative = field(&body, "path").unwrap_or_default();
+            let offset = body.get("offset").and_then(Json::as_u64).unwrap_or(0);
+            let data = field(&body, "data").unwrap_or_default();
+            if relative.trim().is_empty() {
+                return Response::error(400, "缺少上传文件路径");
+            }
+            let bytes = match files::base64_decode(&data) {
+                Ok(bytes) => bytes,
+                Err(error) => return Response::error(400, &error),
+            };
+            // 单个分块限制 8 MB（base64 后约 10.7 MB），防止 OOM 与 HTTP 解析超时。
+            if bytes.len() > 8 * 1024 * 1024 {
+                return Response::error(400, "分块超过 8 MB，请调小后重试");
+            }
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            if !state.instances.contains_key(*id) {
+                return Response::error(404, "实例不存在");
+            }
+            let root = state.instance_dir(id);
+            match files::append_chunk(&root, &relative, offset, &bytes) {
+                Ok(size) => Response::json(
+                    200,
+                    &crate::json! {
+                        "ok" => true,
+                        "path" => relative.as_str(),
+                        "size" => size,
+                    },
+                ),
+                Err(error) => Response::error(400, &error),
+            }
+        }
+
+        // ---- 0.4.1：文件管理 · 压缩 / 解压 / 下载 / 压缩包预览 ----
+        // 对齐 MCSManager / Pterodactyl：整套流程都能在浏览器面板里完成，
+        // 压缩包用纯 Rust ZIP/DEFLATE 在节点侧生成或解开，不依赖外部命令与联网。
+        ["api", "instances", id, "download"] if request.method == "GET" => {
+            let relative = request.param("path").unwrap_or_default();
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            if !state.instances.contains_key(*id) {
+                return Response::error(404, "实例不存在");
+            }
+            let root = state.instance_dir(id);
+            match files::download_path(&root, &relative) {
+                Ok((path, name, _)) => {
+                    let mime = if name.to_ascii_lowercase().ends_with(".zip") {
+                        "application/zip"
+                    } else {
+                        "application/octet-stream"
+                    };
+                    Response::file(200, mime, path, &name)
+                }
+                Err(error) => Response::error(400, &error),
+            }
+        }
+
+        ["api", "instances", id, "archive"] if request.method == "GET" => {
+            let relative = request.param("path").unwrap_or_default();
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            if !state.instances.contains_key(*id) {
+                return Response::error(404, "实例不存在");
+            }
+            let root = state.instance_dir(id);
+            match files::archive_list(&root, &relative) {
+                Ok(metas) => {
+                    let mut items = Vec::with_capacity(metas.len());
+                    let mut total = 0u64;
+                    for meta in &metas {
+                        total += meta.size as u64;
+                        items.push(crate::json! {
+                            "name" => meta.name.as_str(),
+                            "size" => meta.size as u64,
+                            "dir" => meta.name.ends_with('/'),
+                            "method" => meta.method as u64,
+                        });
+                    }
+                    let common = files::common_first_segment(&metas).unwrap_or_default();
+                    Response::json(
+                        200,
+                        &crate::json! {
+                            "ok" => true,
+                            "path" => relative.as_str(),
+                            "count" => metas.len(),
+                            "total_size" => total,
+                            "items" => Json::Arr(items),
+                            "common_root" => common.as_str(),
+                        },
+                    )
+                }
+                Err(error) => Response::error(400, &error),
+            }
+        }
+
+        ["api", "instances", id, "compress"] if request.method == "POST" => {
+            let body = match json::parse(&request.body) {
+                Ok(value) => value,
+                Err(error) => return Response::error(400, &format!("请求格式错误: {error}")),
+            };
+            let dir = field(&body, "dir").unwrap_or_default();
+            let name = field(&body, "name").unwrap_or_default();
+            let names: Vec<String> = body
+                .get("names")
+                .and_then(Json::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(Json::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            if !state.instances.contains_key(*id) {
+                return Response::error(404, "实例不存在");
+            }
+            let root = state.instance_dir(id);
+            match files::compress(&root, &dir, &names, &name) {
+                Ok((size, file_count, dir_count, path)) => Response::json(
+                    200,
+                    &crate::json! {
+                        "ok" => true,
+                        "path" => path.as_str(),
+                        "size" => size,
+                        "files" => file_count,
+                        "dirs" => dir_count,
+                    },
+                ),
+                Err(error) => Response::error(400, &error),
+            }
+        }
+
+        ["api", "instances", id, "decompress"] if request.method == "POST" => {
+            let body = match json::parse(&request.body) {
+                Ok(value) => value,
+                Err(error) => return Response::error(400, &format!("请求格式错误: {error}")),
+            };
+            let path = field(&body, "path").unwrap_or_default();
+            let target = field(&body, "target").unwrap_or_default();
+            let strip = body
+                .get("strip")
+                .and_then(Json::as_bool)
+                .unwrap_or(false);
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            if !state.instances.contains_key(*id) {
+                return Response::error(404, "实例不存在");
+            }
+            let root = state.instance_dir(id);
+            match files::decompress(&root, &path, &target, strip) {
+                Ok((file_count, dir_count, written, target_path, stripped)) => Response::json(
+                    200,
+                    &crate::json! {
+                        "ok" => true,
+                        "path" => path.as_str(),
+                        "target" => target_path.as_str(),
+                        "files" => file_count,
+                        "dirs" => dir_count,
+                        "bytes" => written,
+                        "stripped" => stripped,
+                    },
+                ),
+                Err(error) => Response::error(400, &error),
+            }
+        }
+
+        // ---- 0.3.0：白名单（Horizon / Fabric 通用）----
+        // 读写实例目录下的 server.properties（white-list / enforce-whitelist）
+        // 与 whitelist.json，修掉「面板开了白名单但 Horizon 不读 pumpkin.toml」的旧问题。
+        ["api", "instances", id, "whitelist"] => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            if !state.instances.contains_key(*id) {
+                return Response::error(404, "实例不存在");
+            }
+            let dir = state.instance_dir(id);
+            match request.method.as_str() {
+                "GET" => Response::json(200, &crate::whitelist::state(&dir)),
+                "POST" => {
+                    let body = match json::parse(&request.body) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            return Response::error(400, &format!("请求格式错误: {error}"))
+                        }
+                    };
+                    let name = field(&body, "name").unwrap_or_default();
+                    let uuid = field(&body, "uuid");
+                    match crate::whitelist::add(&dir, &name, uuid.as_deref()) {
+                        Ok(entry) => Response::json(
+                            200,
+                            &crate::json! {
+                                "ok" => true,
+                                "uuid" => entry.uuid.as_str(),
+                                "name" => entry.name.as_str(),
+                                "restart_required" => true,
+                                "whitelist" => crate::whitelist::state(&dir)
+                            },
+                        ),
+                        Err(error) => Response::error(400, &error),
+                    }
+                }
+                "PUT" => {
+                    let body = match json::parse(&request.body) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            return Response::error(400, &format!("请求格式错误: {error}"))
+                        }
+                    };
+                    let mut changed = false;
+                    if let Some(enabled) = body.get("enabled").and_then(Json::as_bool) {
+                        match crate::whitelist::set_property(
+                            &dir,
+                            "white-list",
+                            if enabled { "true" } else { "false" },
+                        ) {
+                            Ok(dirty) => changed |= dirty,
+                            Err(error) => return Response::error(400, &error),
+                        }
+                    }
+                    if let Some(enforce) = body.get("enforce").and_then(Json::as_bool) {
+                        match crate::whitelist::set_property(
+                            &dir,
+                            "enforce-whitelist",
+                            if enforce { "true" } else { "false" },
+                        ) {
+                            Ok(dirty) => changed |= dirty,
+                            Err(error) => return Response::error(400, &error),
+                        }
+                    }
+                    Response::json(
+                        200,
+                        &crate::json! {
+                            "ok" => true,
+                            "changed" => changed,
+                            "restart_required" => changed,
+                            "whitelist" => crate::whitelist::state(&dir)
+                        },
+                    )
+                }
+                "DELETE" => {
+                    let body = match json::parse(&request.body) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            return Response::error(400, &format!("请求格式错误: {error}"))
+                        }
+                    };
+                    let target = field(&body, "name")
+                        .or_else(|| field(&body, "uuid"))
+                        .unwrap_or_default();
+                    match crate::whitelist::remove(&dir, &target) {
+                        Ok(true) => Response::json(
+                            200,
+                            &crate::json! {
+                                "ok" => true,
+                                "removed" => target.as_str(),
+                                "restart_required" => true,
+                                "whitelist" => crate::whitelist::state(&dir)
+                            },
+                        ),
+                        Ok(false) => Response::error(404, "白名单里没有这个玩家"),
+                        Err(error) => Response::error(400, &error),
+                    }
+                }
+                _ => Response::error(405, "method not allowed"),
+            }
+        }
+
+        // ---- 0.3.0：Horizon 服务端 mod（.hmod）管理 ----
+        ["api", "instances", id, "mods"] => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            if !state.instances.contains_key(*id) {
+                return Response::error(404, "实例不存在");
+            }
+            let dir = state.instance_dir(id);
+            // 只有 Horizon 引擎会加载 .hmod，其它引擎直接给出明确提示。
+            let horizon = state
+                .instances
+                .get(*id)
+                .map(|instance| instance.meta.engine == "horizon")
+                .unwrap_or(false);
+            match request.method.as_str() {
+                "GET" => Response::json(200, &crate::mods::list(&dir)),
+                "POST" => {
+                    if !horizon {
+                        return Response::error(400, "只有 Horizon 引擎加载 .hmod 服务端 mod");
+                    }
+                    let body = match json::parse(&request.body) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            return Response::error(400, &format!("请求格式错误: {error}"))
+                        }
+                    };
+                    let name = field(&body, "name").unwrap_or_default();
+                    let data = field(&body, "data").unwrap_or_default();
+                    let bytes = match files::base64_decode(&data) {
+                        Ok(bytes) => bytes,
+                        Err(error) => return Response::error(400, &error),
+                    };
+                    let enabled = body
+                        .get("enabled")
+                        .and_then(Json::as_bool)
+                        .unwrap_or(true);
+                    match crate::mods::install(&dir, &name, &bytes, enabled) {
+                        Ok(result) => Response::json(201, &result),
+                        Err(error) => Response::error(400, &error),
+                    }
+                }
+                "PUT" => {
+                    if !horizon {
+                        return Response::error(400, "只有 Horizon 引擎加载 .hmod 服务端 mod");
+                    }
+                    let body = match json::parse(&request.body) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            return Response::error(400, &format!("请求格式错误: {error}"))
+                        }
+                    };
+                    let file = field(&body, "file").unwrap_or_default();
+                    let enabled = body.get("enabled").and_then(Json::as_bool).unwrap_or(true);
+                    match crate::mods::set_enabled(&dir, &file, enabled) {
+                        Ok(result) => Response::json(200, &result),
+                        Err(error) => Response::error(400, &error),
+                    }
+                }
+                "DELETE" => {
+                    let body = match json::parse(&request.body) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            return Response::error(400, &format!("请求格式错误: {error}"))
+                        }
+                    };
+                    let file = field(&body, "file").unwrap_or_default();
+                    match crate::mods::remove(&dir, &file) {
+                        Ok(result) => Response::json(200, &result),
+                        Err(error) => Response::error(400, &error),
+                    }
+                }
+                _ => Response::error(405, "method not allowed"),
+            }
+        }
+
         _ => Response::error(404, "not found"),
     }
 }
@@ -533,47 +1110,109 @@ fn field(value: &Json, key: &str) -> Option<String> {
     value.get(key).and_then(Json::as_str).map(str::to_owned)
 }
 
+/// 0.5.0：POST /api/instances/<id>/setup —— 启动在线搭建后台任务。
+fn start_setup(shared: &Arc<Mutex<NodeState>>, id: &str, body: &str) -> Response {
+    let parsed = match json::parse(body) {
+        Ok(value) => value,
+        Err(error) => return Response::error(400, &format!("请求格式错误: {error}")),
+    };
+    let state = match lock_state(shared) {
+        Ok(state) => state,
+        Err(response) => return response,
+    };
+    let Some(instance) = state.instances.get(id) else {
+        return Response::error(404, "实例不存在");
+    };
+    if !crate::fabric::is_fabric(&instance.meta.engine) {
+        return Response::error(400, "在线搭建只适用于 Java 版（Fabric）实例");
+    }
+    if instance.child.is_some() {
+        return Response::error(409, "请先停止实例再执行在线搭建");
+    }
+    let dir = state.instance_dir(id);
+    let root = state.root.clone();
+    let xmx = state.config.jvm_xmx_mb();
+    let game = field(&parsed, "game")
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| instance.meta.game_version.clone());
+    // 0.5.1：按本次实际选择的版本算 Java 大版本，而不是沿用实例创建时
+    // 固化的 meta.java_version（26.3 会固化 25，改选 1.20.1 时必须用 17）。
+    let java_version = crate::fabric::java_version_for_game(&game);
+    let loader = field(&parsed, "loader")
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| crate::fabric::DEFAULT_LOADER.to_owned());
+    let installer = field(&parsed, "installer")
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| crate::fabric::DEFAULT_INSTALLER.to_owned());
+    match crate::setup::start(dir, game, loader, installer, java_version, root, xmx) {
+        Ok(task) => Response::json(200, &crate::json! { "ok" => true, "task" => task }),
+        Err(error) => Response::error(409, &error),
+    }
+}
+
+/// 0.5.0：POST /api/instances/<id>/compat —— 隔离 / 还原问题 Mod、开关自动隔离。
+fn compat_action(shared: &Arc<Mutex<NodeState>>, id: &str, body: &str) -> Response {
+    let parsed = json::parse(body).unwrap_or(Json::Null);
+    let action = field(&parsed, "action").unwrap_or_default();
+    let state = match lock_state(shared) {
+        Ok(state) => state,
+        Err(response) => return response,
+    };
+    if !state.instances.contains_key(id) {
+        return Response::error(404, "实例不存在");
+    }
+    let dir = state.instance_dir(id);
+    let mut info = crate::json! { "ok" => true, "action" => action.as_str() };
+    let result: Result<(), String> = match action.as_str() {
+        "isolate" => {
+            let moved = crate::compat::isolate_fatal_mods(&dir);
+            info.set("moved", Json::Arr(moved.into_iter().map(Json::Str).collect()));
+            Ok(())
+        }
+        "restore" => {
+            let restored = crate::compat::restore_mods(&dir);
+            info.set(
+                "restored",
+                Json::Arr(restored.into_iter().map(Json::Str).collect()),
+            );
+            Ok(())
+        }
+        "auto" => {
+            let enabled = parsed
+                .get("enabled")
+                .and_then(Json::as_bool)
+                .unwrap_or(true);
+            match crate::compat::set_auto_isolate(&dir, enabled) {
+                Ok(value) => {
+                    info.set("auto_isolate", Json::Bool(value));
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }
+        }
+        "patch" => {
+            let count = crate::compat::patch_instance(&dir);
+            info.set("patched", Json::Num(count as f64));
+            Ok(())
+        }
+        other => Err(format!("未知操作 {other}（可用 isolate / restore / auto / patch）")),
+    };
+    if let Err(error) = result {
+        return Response::error(400, &error);
+    }
+    if let Json::Obj(ref mut target) = info {
+        if let Json::Obj(current) = crate::compat::status(&dir) {
+            target.insert("compat".to_owned(), Json::Obj(current));
+        }
+    }
+    Response::json(200, &info)
+}
+
 /// 图形化配置保存：body = {"updates": {"networking.java.max_players": 100, ...}}。
 /// 逐项按 schema 校验类型与范围，全部通过才写回；写前自动备份 pumpkin.toml.bak。
-fn save_config(dir: &std::path::Path, body: &Json) -> Result<Json, String> {
-    let Some(updates_object) = body.get("updates").and_then(|value| value.as_object()) else {
-        return Err("缺少 updates 字段".into());
-    };
-    let path = dir.join("pumpkin.toml");
-    let original = std::fs::read_to_string(&path)
-        .unwrap_or_else(|_| crate::pumpkin::default_template("Pumpkin 26.3 默认配置"));
-    let mut updates: Vec<(String, String)> = Vec::new();
-    for (full, value) in updates_object {
-        let Some((_, target)) = crate::pumpkin::find_field(full) else {
-            return Err(format!("未知配置项 {full}"));
-        };
-        let literal = crate::pumpkin::literal(target.kind, value)
-            .map_err(|reason| format!("{full}: {reason}"))?;
-        crate::pumpkin::check_range(target, value)
-            .map_err(|reason| format!("{full}: {reason}"))?;
-        updates.push((full.clone(), literal));
-    }
-    if updates.is_empty() {
-        return Ok(crate::json! { "ok" => true, "changed" => false, "count" => 0usize });
-    }
-    let updated = crate::pumpkin::apply(&original, &updates)?;
-    crate::pumpkin::validate(&updated)?;
-    if updated == original {
-        return Ok(crate::json! { "ok" => true, "changed" => false, "count" => updates.len() });
-    }
-    let had_original = path.exists();
-    if had_original {
-        std::fs::copy(&path, dir.join("pumpkin.toml.bak"))
-            .map_err(|error| format!("备份 pumpkin.toml 失败: {error}"))?;
-    }
-    std::fs::write(&path, &updated).map_err(|error| format!("写入 pumpkin.toml 失败: {error}"))?;
-    Ok(crate::json! {
-        "ok" => true,
-        "changed" => true,
-        "count" => updates.len(),
-        "backup" => if had_original { "pumpkin.toml.bak" } else { "" },
-    })
-}
+// 0.5.1 起配置保存统一走 config_sync::apply_updates（按引擎绑定真实配置文件，
+// 并同步 node.json 的交叉字段）。旧的 pumpkin.toml 专用 save_config 已删除，
+// 避免面板显示的服务端配置与磁盘文件再次漂移。
 
 /// 兼容两种写入方式：JSON `{"content": "..."}` 或原始文本 body。
 fn extract_content(request: &Request) -> String {

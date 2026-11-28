@@ -9,7 +9,14 @@
     filesId: '',
     filesName: '',
     dir: '',
-    editing: null
+    editing: null,
+    // 0.4.1：文件管理多选（path -> true），切换目录时清空。
+    selected: {},
+    // 0.2.8：引擎清单（/api/engines）与 Fabric 版本缓存。
+    engines: null,
+    fabricGames: null,
+    fabricIndex: {},
+    fabricLoaded: false
   };
 
   function $(id) {
@@ -107,6 +114,7 @@
       var okButton = $('modal-ok');
       var cancelButton = $('modal-cancel');
       okButton.textContent = options.confirmText || '确定';
+      cancelButton.textContent = options.cancelText || '取消';
       okButton.className = options.danger ? 'danger' : 'primary';
       if (options.onlyOk) {
         hide(cancelButton);
@@ -217,6 +225,7 @@
     var meta = document.createElement('div');
     meta.className = 'instance-meta';
     meta.textContent = 'ID ' + item.id
+      + ' · ' + engineLabel(item)
       + ' · 游戏端口 ' + (item.game_port === undefined ? '-' : item.game_port)
       + ' · API 端口 ' + (item.api_port === undefined ? '-' : item.api_port);
     card.appendChild(meta);
@@ -224,30 +233,45 @@
     var actions = document.createElement('div');
     actions.className = 'instance-actions';
 
-    actionButton(actions, '启动', 'primary', function () {
-      act(item.id, 'start');
-    });
-    actionButton(actions, '停止', 'ghost', function () {
-      act(item.id, 'stop');
-    });
-    actionButton(actions, '重启', 'ghost', function () {
-      act(item.id, 'restart');
-    });
-    actionButton(actions, '控制台', 'primary', function () {
-      openConsole(item);
-    });
-    actionButton(actions, '日志', 'ghost', function () {
-      showLogs(item);
-    });
-    actionButton(actions, '文件', 'primary', function () {
-      openFiles(item);
-    });
-    actionButton(actions, '设置', 'primary', function () {
-      openSettings(item);
-    });
-    actionButton(actions, '删除', 'danger', function () {
-      removeInstance(item);
-    });
+    // 0.5.1 重排：十几个按钮不再平铺成一整片，按功能分三组。
+    function actionGroup(label, buttons, danger) {
+      var wrap = document.createElement('div');
+      wrap.className = 'action-group' + (danger ? ' danger' : '');
+      wrap.appendChild(el('span', 'action-group-label', label));
+      var row = document.createElement('div');
+      row.className = 'action-group-row';
+      buttons.forEach(function (spec) {
+        actionButton(row, spec[0], spec[1], spec[2]);
+      });
+      wrap.appendChild(row);
+      actions.appendChild(wrap);
+    }
+
+    actionGroup('运行控制', [
+      ['启动', 'primary', function () { act(item.id, 'start'); }],
+      ['停止', 'ghost', function () { act(item.id, 'stop'); }],
+      ['重启', 'ghost', function () { act(item.id, 'restart'); }],
+      ['控制台', 'primary', function () { openConsole(item); }],
+      ['日志', 'ghost', function () { showLogs(item); }]
+    ]);
+
+    var manage = [
+      ['文件', 'primary', function () { openFiles(item); }],
+      ['设置', 'primary', function () { openSettings(item); }],
+      ['配置同步', 'ghost', function () { openSync(item); }],
+      ['白名单', 'ghost', function () { openWhitelist(item); }],
+      ['Mods', 'ghost', function () { openMods(item); }]
+    ];
+    if (item.engine === 'fabric') {
+      manage.splice(1, 0,
+        ['在线搭建', 'primary', function () { openSetup(item); }],
+        ['启动文件', 'ghost', function () { openLaunch(item); }],
+        ['兼容修复', 'ghost', function () { openCompat(item); }]);
+    }
+    actionGroup('管理与文件', manage);
+    actionGroup('危险操作', [
+      ['删除', 'danger', function () { removeInstance(item); }]
+    ], true);
 
     card.appendChild(actions);
     return card;
@@ -272,6 +296,129 @@
     } catch (error) {
       toast(error.message, true);
     }
+  }
+
+  /* ---------------- 0.5.3：手机资源实时监测 ---------------- */
+
+  var metricsTimer = null;
+  var metricsFailures = 0;
+
+  function fmtBytes(value) {
+    if (!value || value <= 0) {
+      return '0 B';
+    }
+    var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    var index = 0;
+    var size = value;
+    while (size >= 1024 && index < units.length - 1) {
+      size /= 1024;
+      index++;
+    }
+    return (index === 0 ? String(size) : size.toFixed(1)) + ' ' + units[index];
+  }
+
+  async function loadMetrics() {
+    var section = $('metrics');
+    try {
+      var data = await api('GET', '/api/metrics');
+      metricsFailures = 0;
+      show(section);
+    } catch (error) {
+      metricsFailures++;
+      if (metricsFailures >= 3) {
+        hide(section);
+        if (metricsTimer) {
+          window.clearInterval(metricsTimer);
+          metricsTimer = null;
+        }
+      }
+      return;
+    }
+    var ram = data.ram || {};
+    var percent = Number(ram.percent) || 0;
+    var bar = $('metrics-ram-bar');
+    bar.style.width = Math.max(0, Math.min(100, percent)) + '%';
+    bar.classList.toggle('hot', percent >= 85);
+    $('metrics-ram-text').textContent = fmtBytes(ram.used) + ' / ' + fmtBytes(ram.total)
+      + '（' + percent + '%）';
+
+    var storage = (data.storage || [])[0];
+    if (storage) {
+      $('metrics-disk-label').textContent = '存储空间（' + (storage.label || '节点数据') + '）';
+      var diskPercent = Number(storage.percent) || 0;
+      var diskBar = $('metrics-disk-bar');
+      diskBar.style.width = Math.max(0, Math.min(100, diskPercent)) + '%';
+      diskBar.classList.toggle('hot', diskPercent >= 90);
+      $('metrics-disk-text').textContent = fmtBytes(storage.used) + ' / ' + fmtBytes(storage.total)
+        + '，剩 ' + fmtBytes(storage.available) + '（' + diskPercent + '%）';
+    }
+
+    var proc = data.process || {};
+    var javaCount = (proc.java || []).length;
+    var load = data.loadavg ? '，负载 ' + data.loadavg : '';
+    $('metrics-proc').textContent = '节点进程 ' + fmtBytes(proc.node_rss)
+      + ' · Java/服务端进程 ' + fmtBytes(proc.java_total_rss)
+      + '（' + javaCount + ' 个）' + load;
+  }
+
+  /* ---------------- 0.5.3：创建实例的存放路径 ---------------- */
+
+  function selectedStorageDir() {
+    var select = $('new-storage');
+    if (!select) {
+      return '';
+    }
+    if (select.value === 'shared') {
+      return '/storage/emulated/0/MCNode';
+    }
+    if (select.value === 'external') {
+      return (state.storageRoots && state.storageRoots.external) || '';
+    }
+    if (select.value === 'custom') {
+      return $('new-storage-custom').value.trim();
+    }
+    return '';
+  }
+
+  async function loadStorageRoots() {
+    try {
+      state.storageRoots = await api('GET', '/api/storage-roots');
+      var select = $('new-storage');
+      var external = $('new-storage').options && state.storageRoots.external;
+      for (var i = 0; i < select.options.length; i++) {
+        if (select.options[i].value === 'external') {
+          select.options[i].disabled = !external;
+          if (!external && select.value === 'external') {
+            select.value = 'default';
+          }
+        }
+      }
+    } catch (error) {
+      state.storageRoots = {};
+    }
+  }
+
+  function refreshStorageHint() {
+    var hint = $('new-storage-hint');
+    if (!hint) {
+      return;
+    }
+    var customRow = $('new-storage-custom-row');
+    var mode = $('new-storage').value;
+    if (customRow) {
+      if (mode === 'custom') {
+        show(customRow);
+      } else {
+        hide(customRow);
+      }
+    }
+    var labels = {
+      default: '实例文件将放在节点数据目录下的 <实例ID>/ 子目录（应用私有目录，最稳妥）。',
+      external: '实例文件将放在应用外部私有目录（卸载应用后可保留，需系统支持）。',
+      shared: '实例文件将放在手机共享存储 /storage/emulated/0/MCNode/<实例ID>/，可用任何文件管理器直接查看。',
+      custom: '填写父目录后，实例文件会创建在 <父目录>/<实例ID>/；路径必须在节点目录、应用外部目录或手机共享存储内。'
+    };
+    hint.textContent = labels[mode] || labels.default;
   }
 
   async function loadNet() {
@@ -353,7 +500,7 @@
     consoleView.seq = 0;
     consoleView.phase = '';
     $('console-title').textContent = '控制台 · ' + consoleView.name;
-    $('console-meta').textContent = 'ID ' + item.id;
+    $('console-meta').textContent = 'ID ' + item.id + ' · ' + engineLabel(item);
     $('console-output').textContent = '';
     $('console-command').value = '';
     setConsoleDisabled(true);
@@ -446,7 +593,7 @@
       label = '运行中';
       variant = 'running';
     } else if (phase === 'exited') {
-      label = '进程已退出';
+      label = '等待重启';
     } else if (phase === 'stopped') {
       label = '已停止';
     } else if (phase === 'connecting') {
@@ -461,7 +608,8 @@
     var previous = consoleView.phase;
     consoleView.phase = phase;
     if (previous === 'running' && phase === 'exited') {
-      toast('实例进程已退出，控制台已断开', true);
+      // 0.5.0：控制台是面板会话，不随服务端进程断开；守护线程会自动重启。
+      toast('服务端进程已退出，控制台保持在线，守护进程正在自动重启', false);
     }
 
     if (data) {
@@ -492,7 +640,7 @@
     input.disabled = disabled;
     send.disabled = disabled;
     input.placeholder = disabled
-      ? '实例未运行，无法发送命令'
+      ? '服务端未运行，控制台仍在线；进程重启后即可继续输入命令'
       : '输入要写入服务端 stdin 的命令，回车发送（如 list / say hello）';
   }
 
@@ -537,6 +685,402 @@
     if (consoleView.autoScroll) {
       var output = $('console-output');
       output.scrollTop = output.scrollHeight;
+    }
+  }
+
+  /* ---------------- 0.5.0 在线搭建 / Android 兼容修复 ---------------- */
+  // 服务端可以从网络自动下载安装；问题 Mod 可一键隔离 / 还原。
+  // 控制台与节点进程常驻，搭建过程不会打断面板轮询。
+
+  var setupView = { id: '', task: '', timer: null, versions: null, busy: false };
+  var compatView = { id: '' };
+  // 0.5.1：面板数据 ↔ 配置文件绑定同步。
+  var syncView = { id: '', busy: false };
+
+  // 0.5.2：Fabric 全量版本（实测 539 项，含正式版 / 快照 / 实验版）。
+  // 入参兼容字符串数组与 [{version, stable}] 对象数组；后者按正式版 /
+  // 快照分组渲染，并给每个 option 打 data-version 供搜索框过滤。
+  function fillSelect(node, values, selected) {
+    node.innerHTML = '';
+    var items = (values || []).map(function (value) {
+      if (value && typeof value === 'object') {
+        return { value: value.version, stable: !!value.stable };
+      }
+      return { value: String(value), stable: true };
+    });
+    var grouped = items.some(function (item) { return !item.stable; });
+    var groups = grouped
+      ? [{ title: '正式版', stable: true }, { title: '快照 / 预发布 / 实验版', stable: false }]
+      : [{ title: '', stable: null }];
+    groups.forEach(function (group) {
+      var matched = items.filter(function (item) {
+        return group.stable === null || item.stable === group.stable;
+      });
+      if (!matched.length) {
+        return;
+      }
+      var parent = node;
+      if (group.title) {
+        var optgroup = document.createElement('optgroup');
+        optgroup.label = group.title + '（' + matched.length + '）';
+        node.appendChild(optgroup);
+        parent = optgroup;
+      }
+      matched.forEach(function (item) {
+        var option = document.createElement('option');
+        option.value = item.value;
+        option.textContent = item.value;
+        option.setAttribute('data-version', item.value.toLowerCase());
+        if (item.value === selected) {
+          option.selected = true;
+        }
+        parent.appendChild(option);
+      });
+    });
+    if (!node.options.length) {
+      var fallback = document.createElement('option');
+      fallback.value = '26.3';
+      fallback.textContent = '26.3';
+      fallback.setAttribute('data-version', '26.3');
+      node.appendChild(fallback);
+    }
+  }
+
+  // 版本搜索：539 项下拉在手机上不好翻，输入即过滤（不改选中的值）。
+  function filterSetupVersions(keyword) {
+    var query = (keyword || '').trim().toLowerCase();
+    var node = $('setup-game');
+    for (var i = 0; i < node.options.length; i++) {
+      var option = node.options[i];
+      var hidden = !!query
+        && (option.getAttribute('data-version') || '').indexOf(query) < 0;
+      option.hidden = hidden;
+      option.style.display = hidden ? 'none' : '';
+    }
+    // 当前选中项被过滤掉时，自动切到第一个可见项，避免误提交隐藏版本。
+    var current = node.options[node.selectedIndex];
+    if (query && current && current.hidden) {
+      for (var j = 0; j < node.options.length; j++) {
+        if (!node.options[j].hidden) {
+          node.value = node.options[j].value;
+          break;
+        }
+      }
+    }
+  }
+
+  function setupLog(text) {
+    var box = $('setup-log');
+    box.textContent += (box.textContent ? '\n' : '') + text;
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function setSetupLog(lines) {
+    var box = $('setup-log');
+    box.textContent = (lines || []).join('\n');
+    box.scrollTop = box.scrollHeight;
+  }
+
+  // 0.5.1 重排：进度条 + 状态徽章，搭建过程一眼可见。
+  function setSetupProgress(progress, step, badge, tone) {
+    var value = Math.max(0, Math.min(100, Number(progress) || 0));
+    $('setup-progress-bar').style.width = value + '%';
+    $('setup-percent').textContent = value + '%';
+    $('setup-step').textContent = step || '准备中';
+    var node = $('setup-badge');
+    node.textContent = badge || '准备中';
+    node.className = 'modal-badge' + (tone ? ' ' + tone : '');
+  }
+
+  async function openSetup(item) {
+    setupView.id = item.id;
+    setupView.task = '';
+    setupView.busy = false;
+    setupView.versions = null;
+    $('setup-log').textContent = '';
+    $('setup-net').textContent = '正在检查手机网络与 Fabric 官方版本列表…';
+    $('setup-title').textContent = '在线搭建 · ' + (item.name || item.id);
+    $('setup-start').disabled = false;
+    $('setup-game').disabled = false;
+    $('setup-loader').disabled = false;
+    $('setup-installer').disabled = false;
+    $('setup-filter').value = '';
+    $('setup-count').textContent = '正在读取…';
+    setSetupProgress(0, '检查网络与版本列表', '准备中');
+    show($('setup-modal'));
+    setupLog('提示：搭建过程会下载 Fabric 启动器、依赖库与 Mojang 官方 server.jar。');
+    try {
+      var versions = await api('GET', '/api/setup/versions');
+      setupView.versions = versions;
+      fillSelect($('setup-game'), versions.game, versions.default_game);
+      fillSelect($('setup-loader'), versions.loader, versions.default_loader);
+      fillSelect($('setup-installer'), versions.installer, versions.default_installer);
+      $('setup-count').textContent = '共 ' + (versions.game_count || (versions.game || []).length)
+        + ' 个版本（正式版 ' + (versions.stable_count || 0) + '）'
+        + (versions.online ? ' · Fabric 官方实时列表' : ' · 内置兜底列表');
+      filterSetupVersions('');
+      $('setup-net').textContent = versions.online
+        ? '网络正常 · 版本列表来自 Fabric 官方'
+        : '暂时连不上 Fabric 官方，已载入内置版本列表，仍可尝试搭建';
+      setupLog(versions.note || '');
+      setupLog('版本列表已就绪，点「开始搭建」继续。');
+      setSetupProgress(0, '版本列表已就绪', '待开始');
+    } catch (error) {
+      $('setup-net').textContent = '版本列表读取失败：' + error.message + '（已用内置列表兜底）';
+      setSetupProgress(0, '使用内置版本列表', '待开始', 'warn');
+      $('setup-count').textContent = '内置兜底列表';
+      fillSelect($('setup-game'), [
+        { version: '26.3', stable: true }, { version: '26.2', stable: true },
+        { version: '26.1', stable: true }, { version: '1.21.11', stable: true },
+        { version: '1.21.1', stable: true }, { version: '1.20.1', stable: true }
+      ], '26.3');
+      fillSelect($('setup-loader'), ['0.20.1', '0.19.5', '0.16.9'], '0.20.1');
+      fillSelect($('setup-installer'), ['1.1.2', '1.1.1', '1.0.3'], '1.1.2');
+      filterSetupVersions('');
+      setupLog('错误：' + error.message);
+    }
+  }
+
+  function closeSetup() {
+    if (setupView.timer) {
+      window.clearInterval(setupView.timer);
+      setupView.timer = null;
+    }
+    setupView.id = '';
+    setupView.task = '';
+    setupView.busy = false;
+    hide($('setup-modal'));
+  }
+
+  async function submitSetup() {
+    if (setupView.busy || !setupView.id) {
+      return;
+    }
+    setupView.busy = true;
+    $('setup-start').disabled = true;
+    try {
+      var data = await api('POST',
+        '/api/instances/' + encodeURIComponent(setupView.id) + '/setup', {
+          game: $('setup-game').value,
+          loader: $('setup-loader').value,
+          installer: $('setup-installer').value
+        });
+      setupView.task = data.task;
+      setupLog('搭建任务已启动：' + data.task);
+      setSetupProgress(0, '搭建任务已启动', '搭建中', 'running');
+      $('setup-game').disabled = true;
+      $('setup-loader').disabled = true;
+      $('setup-installer').disabled = true;
+      if (setupView.timer) {
+        window.clearInterval(setupView.timer);
+      }
+      setupView.timer = window.setInterval(pollSetup, 1500);
+      await pollSetup();
+    } catch (error) {
+      toast('启动搭建失败：' + error.message, true);
+      setupLog('错误：' + error.message);
+      setSetupProgress(0, '启动失败', '失败', 'warn');
+      $('setup-game').disabled = false;
+      $('setup-loader').disabled = false;
+      $('setup-installer').disabled = false;
+      setupView.busy = false;
+      $('setup-start').disabled = false;
+    }
+  }
+
+  async function pollSetup() {
+    if (!setupView.task) {
+      return;
+    }
+    try {
+      var data = await api('GET', '/api/setup/status?task=' + encodeURIComponent(setupView.task));
+      setSetupLog(data.logs);
+      $('setup-net').textContent = (data.step || '') + ' · ' + (data.progress || 0) + '%';
+      setSetupProgress(data.progress || 0, data.step || '搭建中', '搭建中', 'running');
+      if (data.state === 'done' || data.state === 'error') {
+        if (setupView.timer) {
+          window.clearInterval(setupView.timer);
+          setupView.timer = null;
+        }
+        setupView.busy = false;
+        $('setup-start').disabled = false;
+        $('setup-game').disabled = false;
+        $('setup-loader').disabled = false;
+        $('setup-installer').disabled = false;
+        if (data.state === 'done') {
+          setSetupProgress(100, '搭建完成', '已完成', 'ok');
+          toast('搭建完成，可以点「启动」开服了');
+          loadStatus();
+        } else {
+          setSetupProgress(data.progress || 0, '搭建失败', '失败', 'warn');
+          toast('搭建失败：' + (data.error || '未知错误'), true);
+          setupLog('失败：' + (data.error || '未知错误'));
+        }
+      }
+    } catch (error) {
+      setupLog('读取任务状态失败：' + error.message);
+    }
+  }
+
+  async function openCompat(item) {
+    compatView.id = item.id;
+    $('compat-log').textContent = '';
+    $('compat-title').textContent = 'Android 兼容修复 · ' + (item.name || item.id);
+    show($('compat-modal'));
+    await refreshCompat();
+  }
+
+  async function refreshCompat() {
+    if (!compatView.id) {
+      return;
+    }
+    try {
+      var data = await api('GET',
+        '/api/instances/' + encodeURIComponent(compatView.id) + '/compat');
+      var lines = [
+        '自动隔离问题 Mod：' + (data.auto_isolate ? '开启' : '关闭'),
+        '已隔离 ' + (data.isolated_count || 0) + ' 个：'
+          + ((data.isolated || []).length ? (data.isolated || []).join('、') : '无'),
+        '',
+        '说明：EasyAuth 等 Mod 的 SQLite / JNA 原生库按 glibc 编译，',
+        'Android 的 bionic 无法加载，Mod 会直接 System.exit 停服。',
+        '隔离只把 jar 移到 ' + (data.isolated_dir || 'mods-disabled') + '/，可随时还原，不会删除文件。',
+        '在 mods/ 里新建 ' + (data.flag_file || '.mcnode-compat-off') + ' 可关闭自动隔离。'
+      ];
+      $('compat-log').textContent = lines.join('\n');
+      $('compat-auto').textContent = '自动隔离：' + (data.auto_isolate ? '开' : '关');
+      $('compat-auto').setAttribute('data-enabled', data.auto_isolate ? 'false' : 'true');
+    } catch (error) {
+      $('compat-log').textContent = '读取兼容状态失败：' + error.message;
+    }
+  }
+
+  async function compatAct(action, enabled) {
+    if (!compatView.id) {
+      return;
+    }
+    try {
+      var data = await api('POST',
+        '/api/instances/' + encodeURIComponent(compatView.id) + '/compat', {
+          action: action,
+          enabled: enabled
+        });
+      if (action === 'isolate') {
+        toast('已隔离 ' + ((data.moved || []).length) + ' 个问题 Mod');
+      } else if (action === 'restore') {
+        toast('已还原 ' + ((data.restored || []).length) + ' 个 Mod');
+      } else if (action === 'patch') {
+        toast('已对 ' + (data.patched || 0) + ' 个原生库打补丁');
+      } else {
+        toast('自动隔离已' + (enabled ? '开启' : '关闭'));
+      }
+      await refreshCompat();
+    } catch (error) {
+      toast('操作失败：' + error.message, true);
+    }
+  }
+
+  /* ---------------- 0.5.1 面板数据 ↔ 配置文件绑定同步 ---------------- */
+  // 磁盘配置文件是唯一事实来源：面板每次实时读取，保存时写回并同步
+  // node.json 的交叉字段；外部改文件后后端 watchdog 会自动回灌面板。
+
+  async function openSync(item) {
+    syncView.id = item.id;
+    $('sync-title').textContent = '配置同步 · ' + (item.name || item.id);
+    $('sync-summary').textContent = '正在读取绑定状态…';
+    $('sync-summary').className = 'modal-message';
+    $('sync-badge').textContent = '检查中';
+    $('sync-badge').className = 'modal-badge';
+    $('sync-bindings').innerHTML = '';
+    $('sync-files').innerHTML = '';
+    show($('sync-modal'));
+    await refreshSync();
+  }
+
+  function syncValue(value) {
+    return value === undefined || value === null ? '—' : String(value);
+  }
+
+  function renderSync(data) {
+    var summary = $('sync-summary');
+    summary.textContent = data.synced
+      ? '已同步：面板数据与磁盘配置文件一致（主配置 ' + (data.file || '-') + '）。'
+      : '存在不一致：面板端口与 ' + (data.file || '配置文件') + ' 的 '
+        + (data.port_key || 'server-port') + ' 不同，可用下方按钮一键对齐。';
+    summary.className = 'modal-message' + (data.synced ? ' ok' : ' warn');
+    var badge = $('sync-badge');
+    badge.textContent = data.synced ? '已同步' : '待同步';
+    badge.className = 'modal-badge ' + (data.synced ? 'ok' : 'warn');
+
+    var host = $('sync-bindings');
+    host.innerHTML = '';
+    (data.bindings || []).forEach(function (row) {
+      var item = el('div', 'sync-row' + (row.synced ? '' : ' out-of-sync'));
+      var left = el('div', 'sync-row-main');
+      left.appendChild(el('strong', '', row.label || row.key));
+      left.appendChild(el('span', 'sync-key', row.key));
+      item.appendChild(left);
+      var values = el('div', 'sync-values');
+      values.appendChild(el('span', '', '面板 ' + syncValue(row.panel)));
+      values.appendChild(el('span', '', '磁盘 ' + syncValue(row.disk)));
+      item.appendChild(values);
+      item.appendChild(el('span', 'sync-badge ' + (row.synced ? 'ok' : 'warn'),
+        row.synced ? '已绑定' : '待同步'));
+      item.appendChild(el('div', 'sync-note', row.note || ''));
+      host.appendChild(item);
+    });
+
+    var files = $('sync-files');
+    files.innerHTML = '';
+    (data.files || []).forEach(function (file) {
+      var line = el('div', 'sync-file' + (file.exists ? '' : ' missing'));
+      line.appendChild(el('strong', '', file.name));
+      line.appendChild(el('span', 'sync-role', file.role || ''));
+      line.appendChild(el('span', 'sync-meta',
+        file.exists
+          ? (Math.round(file.size / 1024 * 10) / 10) + ' KB · '
+            + (file.mtime ? new Date(file.mtime * 1000).toLocaleString() : '未知时间')
+          : '不存在（启动或同步时会自动补齐）'));
+      files.appendChild(line);
+    });
+  }
+
+  async function refreshSync() {
+    if (!syncView.id) {
+      return;
+    }
+    try {
+      var data = await api('GET',
+        '/api/instances/' + encodeURIComponent(syncView.id) + '/sync');
+      renderSync(data);
+    } catch (error) {
+      $('sync-summary').textContent = '读取失败：' + error.message;
+    }
+  }
+
+  async function syncAct(direction) {
+    if (!syncView.id || syncView.busy) {
+      return;
+    }
+    syncView.busy = true;
+    try {
+      var data = await api('POST',
+        '/api/instances/' + encodeURIComponent(syncView.id) + '/sync', {
+          direction: direction
+        });
+      var changes = data.changes || [];
+      toast(changes.length
+        ? '同步完成：' + changes.join('；')
+        : '已经一致，无需改动');
+      await refreshSync();
+      // 设置抽屉若正开着同一个实例，同步后立刻刷新，避免显示旧值。
+      if (settings.id === syncView.id && !$('settings').classList.contains('hidden')) {
+        await Promise.all([loadConfig(), loadPort()]);
+      }
+    } catch (error) {
+      toast('同步失败：' + error.message, true);
+    } finally {
+      syncView.busy = false;
     }
   }
 
@@ -605,6 +1149,125 @@
     }
   }
 
+  /* ---------------- 0.2.8 引擎选择与 Fabric 服务端准备 ---------------- */
+
+  var FABRIC_CACHE_KEY = 'mcnode.fabric.games.v1';
+
+  function engineLabel(item) {
+    if (item && item.engine === 'fabric') {
+      var game = item.game_version ? ' ' + item.game_version : '';
+      var loader = item.loader_version ? '（Loader ' + item.loader_version + '）' : '';
+      // 0.2.9：实例固定的 Java 版本，未指定（0）时不显示。
+      var java = item.java_version ? ' / Java ' + item.java_version : '';
+      return 'Fabric' + game + loader + java;
+    }
+    return 'Rust(Horizon)' + (item && item.game_version ? ' ' + item.game_version : ' 26.3');
+  }
+
+  function addOption(select, value, text) {
+    var option = document.createElement('option');
+    option.value = value;
+    option.textContent = text;
+    select.appendChild(option);
+  }
+
+  function fabricEngineInfo() {
+    var list = state.engines && state.engines.engines ? state.engines.engines : [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].engine === 'fabric') {
+        return list[i];
+      }
+    }
+    return null;
+  }
+
+  async function loadEngines() {
+    try {
+      state.engines = await api('GET', '/api/engines');
+    } catch (error) {
+      state.engines = null;
+    }
+    await refreshEngineUi();
+  }
+
+  async function refreshEngineUi() {
+    var engineSelect = $('new-engine');
+    var select = $('new-game');
+    var hint = $('new-engine-hint');
+    if (!engineSelect || !select || !hint) {
+      return;
+    }
+    var engine = engineSelect.value || 'fabric';
+    var info = fabricEngineInfo();
+    if (engine === 'horizon') {
+      select.innerHTML = '';
+      addOption(select, '26.3', '26.3（Rust 引擎锁定此版本）');
+      hint.textContent = 'Rust(Horizon) 引擎锁定 26.3，直接使用随包 Rust 资源，不需要 JRE。';
+      hint.className = 'port-hint';
+      return;
+    }
+    if (info && info.jre_ready === false) {
+      hint.textContent = '注意：随包 JRE 尚未释放完成，Fabric 实例启动会失败（重启 App 继续释放）。';
+      hint.className = 'port-hint warn';
+    } else {
+      hint.textContent = 'Java 版只是运行环境：不联网、不安装，请把电脑上装好的服务端目录整个上传进实例后再启动。';
+      hint.className = 'port-hint';
+    }
+    var games = state.fabricGames;
+    if (!state.fabricLoaded) {
+      select.innerHTML = '';
+      addOption(select, '26.3', '正在获取版本列表…');
+      games = await loadFabricGames(info);
+    }
+    select.innerHTML = '';
+    var list = games && games.length ? games : (info && info.fallback_game_versions) || ['26.3'];
+    for (var i = 0; i < list.length; i++) {
+      addOption(select, list[i], list[i]);
+    }
+    if (list.indexOf('26.3') >= 0) {
+      select.value = '26.3';
+    }
+    rememberFabricPick();
+  }
+
+  // 0.3.3：不再向 meta.fabricmc.net 拉取版本列表，直接用内置版本，全程零联网。
+  async function loadFabricGames(info) {
+    state.fabricLoaded = true;
+    var fallback = (info && info.fallback_game_versions) || ['26.3'];
+    state.fabricGames = fallback;
+    return fallback;
+  }
+
+  // loader / installer 默认取引擎清单里的最新稳定版。
+  function rememberFabricPick() {
+    var info = fabricEngineInfo();
+    var game = $('new-game').value;
+    if (!game) {
+      return;
+    }
+    state.fabricIndex[game] = {
+      loader: (info && info.default_loader) || '0.20.1',
+      installer: (info && info.default_installer) || '1.1.2'
+    };
+  }
+
+  function blobToBase64(blob) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        var text = String(reader.result || '');
+        var comma = text.indexOf(',');
+        resolve(comma >= 0 ? text.slice(comma + 1) : '');
+      };
+      reader.onerror = function () {
+        reject(new Error('读取下载内容失败'));
+      };
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  // 0.3.3：手机不下载、不安装服务端文件，创建实例后直接打开文件管理让玩家放文件。
+
   async function createInstance() {
     var portText = $('new-port').value.trim();
     var gamePort = portText ? Number(portText) : 0;
@@ -612,6 +1275,9 @@
       toast('游戏端口必须在 1-65535 之间，留空则自动随机分配', true);
       return;
     }
+    var engineSelect = $('new-engine');
+    var engine = engineSelect ? engineSelect.value : 'horizon';
+    var gameVersion = $('new-game').value;
     var payload = {
       name: $('new-name').value.trim(),
       motd: $('new-motd').value.trim(),
@@ -621,19 +1287,51 @@
       view_distance: Number($('new-view').value) || 10,
       online_mode: $('new-online').checked,
       autostart: $('new-autostart').checked,
-      game_port: gamePort
+      game_port: gamePort,
+      engine: engine,
+      game_version: gameVersion
     };
+    if (engine === 'fabric') {
+      if (!state.fabricIndex[gameVersion]) {
+        rememberFabricPick();
+      }
+      var pick = state.fabricIndex[gameVersion];
+      if (pick) {
+        payload.loader_version = pick.loader;
+        payload.installer_version = pick.installer;
+      }
+      // 0.2.9：0 = 交给后端按游戏版本推导；具体版本则固化到实例 meta。
+      var javaSelect = $('new-java');
+      if (javaSelect) {
+        payload.java_version = Number(javaSelect.value) || 0;
+      }
+    }
     if (!payload.name) {
       toast('请填写实例名称', true);
       return;
     }
+    // 0.5.3：存放路径。自定义路径做基础校验，其余交给后端白名单校验。
+    var storageDir = selectedStorageDir();
+    if (storageDir && (storageDir.indexOf('..') >= 0 || storageDir.indexOf('\\') >= 0)) {
+      toast('存放路径不能包含 .. 或反斜杠', true);
+      return;
+    }
+    if (storageDir) {
+      payload.storage_dir = storageDir;
+    }
     try {
-      await api('POST', '/api/instances', payload);
-      toast('实例已创建');
+      var created = await api('POST', '/api/instances', payload);
+      toast('实例已创建（' + engineLabel(payload) + '）'
+        + (storageDir ? '，存放于 ' + storageDir + '/' + (created && created.instance ? created.instance.id : payload.name) : ''));
       $('new-port').value = '';
       $('new-port-hint').textContent = '留空则自动随机分配未占用端口';
       $('new-port-hint').className = 'port-hint';
       await loadStatus();
+      var instanceId = created && created.instance ? created.instance.id : '';
+      if (engine === 'fabric' && instanceId) {
+        openFiles({ id: instanceId, name: payload.name });
+        toast('实例已创建：请把电脑上装好的服务端目录整个上传进来，再点启动');
+      }
     } catch (error) {
       toast('创建失败：' + error.message, true);
     }
@@ -689,6 +1387,7 @@
     state.filesName = item.name || item.id;
     state.dir = '';
     state.editing = null;
+    state.selected = {};
     $('files-title').textContent = '文件管理 · ' + state.filesName;
     show($('files'));
     hide($('files-editor'));
@@ -738,6 +1437,8 @@
 
     var list = $('files-list');
     list.innerHTML = '';
+    state.selected = {};
+    updateSelectionBar();
     var items = (data && data.items) || [];
 
     if (state.dir) {
@@ -780,6 +1481,22 @@
   function fileRow(item) {
     var row = document.createElement('div');
     row.className = 'file-row';
+    row.setAttribute('data-path', item.path);
+
+    var check = document.createElement('input');
+    check.type = 'checkbox';
+    check.className = 'file-check';
+    check.checked = !!state.selected[item.path];
+    check.setAttribute('aria-label', '选择 ' + item.name);
+    check.onchange = function () {
+      if (check.checked) {
+        state.selected[item.path] = true;
+      } else {
+        delete state.selected[item.path];
+      }
+      updateSelectionBar();
+    };
+    row.appendChild(check);
 
     var icon = document.createElement('span');
     icon.className = 'file-icon';
@@ -808,6 +1525,20 @@
     } else {
       actionButton(actions, '编辑', 'ghost', function () {
         openFile(item.path);
+      });
+      actionButton(actions, '下载', 'ghost', function () {
+        downloadEntry(item);
+      });
+    }
+    actionButton(actions, '压缩', 'ghost', function () {
+      compressOne(item);
+    });
+    if (!item.dir && /\.zip$/i.test(item.name)) {
+      actionButton(actions, '解压', 'primary', function () {
+        decompressEntry(item);
+      });
+      actionButton(actions, '预览', 'ghost', function () {
+        previewArchive(item);
       });
     }
     actionButton(actions, '改名', 'ghost', function () {
@@ -920,6 +1651,105 @@
     }
   }
 
+  /* ---------------- 0.3.3：整目录分块上传（玩家把服务端文件放进来） ---------------- */
+  var DIR_CHUNK = 2 * 1024 * 1024; // 单块 2MB，base64 后约 2.7MB
+
+  function setUploadProgress(text) {
+    var box = $('files-progress');
+    if (!text) {
+      box.textContent = '';
+      hide(box);
+      return;
+    }
+    box.textContent = text;
+    show(box);
+  }
+
+  function uploadDirectory() {
+    var input = $('files-dir-input');
+    input.setAttribute('webkitdirectory', '');
+    input.setAttribute('directory', '');
+    input.value = '';
+    input.click();
+  }
+
+  function dirRelative(file) {
+    var relative = file.webkitRelativePath || file.name;
+    var slash = relative.indexOf('/');
+    // 去掉最外层（玩家选中的那个文件夹本身），内容直接落到当前浏览目录。
+    relative = slash >= 0 ? relative.slice(slash + 1) : relative;
+    if (!relative) {
+      return '';
+    }
+    return state.dir ? state.dir + '/' + relative : relative;
+  }
+
+  async function ensureUploadDir(relative, made) {
+    var slash = relative.lastIndexOf('/');
+    if (slash <= 0) {
+      return;
+    }
+    var dir = relative.slice(0, slash);
+    if (made[dir]) {
+      return;
+    }
+    await api('POST', instanceBase() + '/mkdir', { path: dir });
+    made[dir] = true;
+  }
+
+  async function uploadChunks(file, relative) {
+    var offset = 0;
+    var first = true;
+    while (offset < file.size || first) {
+      first = false;
+      var blob = file.slice(offset, Math.min(offset + DIR_CHUNK, file.size));
+      var data = await blobToBase64(blob);
+      var result = await api('POST', instanceBase() + '/upload-chunk', {
+        path: relative,
+        offset: offset,
+        data: data
+      });
+      offset = result && typeof result.size === 'number' ? result.size : offset + blob.size;
+      if (file.size > 0) {
+        setUploadProgress('上传 ' + relative + ' · ' + formatSize(offset) + ' / ' + formatSize(file.size));
+      }
+    }
+  }
+
+  async function handleDirUpload(event) {
+    var files = Array.prototype.slice.call(event.target.files || []);
+    if (!files.length) {
+      return;
+    }
+    var total = 0;
+    for (var i = 0; i < files.length; i++) {
+      total += files[i].size;
+    }
+    var made = {};
+    var done = 0;
+    setUploadProgress('准备上传 ' + files.length + ' 个文件（' + formatSize(total) + '）…');
+    try {
+      for (var index = 0; index < files.length; index++) {
+        var file = files[index];
+        var relative = dirRelative(file);
+        if (!relative) {
+          continue;
+        }
+        await ensureUploadDir(relative, made);
+        await uploadChunks(file, relative);
+        done += file.size;
+        setUploadProgress('目录上传中 ' + (index + 1) + '/' + files.length
+          + ' · ' + formatSize(done) + '/' + formatSize(total) + ' · ' + relative);
+      }
+      setUploadProgress('');
+      toast('服务器目录已放入：' + files.length + ' 个文件。回到实例列表点「启动」。');
+      await loadDir(state.dir);
+    } catch (error) {
+      setUploadProgress('上传中断：' + error.message);
+      toast('目录上传失败：' + error.message, true);
+    }
+  }
+
   function uploadFile() {
     var input = $('files-input');
     input.value = '';
@@ -932,8 +1762,14 @@
       return;
     }
     try {
-      var data = await readAsBase64(file);
-      await api('POST', instanceBase() + '/upload', { dir: state.dir, name: file.name, data: data });
+      var relative = state.dir ? state.dir + '/' + file.name : file.name;
+      if (file.size > 8 * 1024 * 1024) {
+        await uploadChunks(file, relative);
+        setUploadProgress('');
+      } else {
+        var data = await readAsBase64(file);
+        await api('POST', instanceBase() + '/upload', { dir: state.dir, name: file.name, data: data });
+      }
       toast('已上传 ' + file.name + '（' + formatSize(file.size) + '）');
       await loadDir(state.dir);
     } catch (error) {
@@ -942,18 +1778,907 @@
   }
 
   function readAsBase64(file) {
+    return blobToBase64(file);
+  }
+
+  /* ---------------- 0.4.1：压缩 / 解压 / 下载 / 浏览器制作压缩包 ---------------- */
+
+  function updateSelectionBar() {
+    var count = Object.keys(state.selected).length;
+    $('files-selected').textContent = '已选 ' + count + ' 项';
+    $('files-compress').disabled = count === 0;
+    var rows = document.querySelectorAll('#files-list .file-row[data-path]');
+    var checked = 0;
+    for (var i = 0; i < rows.length; i++) {
+      if (state.selected[rows[i].getAttribute('data-path')]) {
+        checked++;
+      }
+    }
+    var all = $('files-select-all');
+    all.checked = rows.length > 0 && checked === rows.length;
+    all.indeterminate = checked > 0 && checked < rows.length;
+  }
+
+  function selectedNames() {
+    var prefix = state.dir ? state.dir.length + 1 : 0;
+    return Object.keys(state.selected)
+      .map(function (path) { return prefix ? path.slice(prefix) : path; })
+      .filter(function (name) { return name && name.indexOf('/') < 0; });
+  }
+
+  async function runCompress(names, name) {
+    setUploadProgress('正在压缩 ' + names.length + ' 项（自动 DEFLATE 压缩）…');
+    try {
+      var result = await api('POST', instanceBase() + '/compress', {
+        dir: state.dir, names: names, name: name
+      });
+      setUploadProgress('');
+      toast('已生成 ' + result.path + '（' + formatSize(result.size) + '，' + result.files
+        + ' 个文件），可点该文件的「下载」取回');
+      await loadDir(state.dir);
+    } catch (error) {
+      setUploadProgress('压缩失败：' + error.message);
+      toast('压缩失败：' + error.message, true);
+    }
+  }
+
+  async function compressOne(item) {
+    var suggested = item.name.replace(/\.[^.]+$/, '') + '.zip';
+    var name = await ask({
+      title: '压缩 ' + item.name,
+      message: '将在当前目录生成 ZIP（自动 DEFLATE 压缩，压不动自动改用存储模式）',
+      input: true, value: suggested, placeholder: 'backup.zip'
+    });
+    if (!name) {
+      return;
+    }
+    await runCompress([item.name], name);
+  }
+
+  async function compressSelected() {
+    var names = selectedNames();
+    if (!names.length) {
+      toast('请先勾选要压缩的文件或文件夹', true);
+      return;
+    }
+    var name = await ask({
+      title: '压缩选中',
+      message: '已选 ' + names.length + ' 项，将在当前目录生成一个 ZIP（手机上直接制作，无需电脑）',
+      input: true, value: 'backup.zip', placeholder: 'backup.zip'
+    });
+    if (!name) {
+      return;
+    }
+    await runCompress(names, name);
+  }
+
+  function downloadEntry(item) {
+    var url = instanceBase() + '/download?path=' + encodeURIComponent(item.path);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = item.name;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
+
+  function downloadBlob(blob, name) {
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+  }
+
+  function openZipModal(item) {
+    return new Promise(function (resolve) {
+      var modal = $('zip-modal');
+      $('zip-modal-title').textContent = '解压 ' + item.name;
+      $('zip-modal-message').textContent = '正在读取压缩包内容…';
+      var list = $('zip-modal-list');
+      list.innerHTML = '';
+      var custom = $('zip-modal-custom');
+      custom.value = '';
+      var strip = $('zip-modal-strip');
+      strip.checked = false;
+      strip.disabled = true;
+
+      api('GET', instanceBase() + '/archive?path=' + encodeURIComponent(item.path))
+        .then(function (info) {
+          var rows = (info && info.items) || [];
+          $('zip-modal-message').textContent =
+            '共 ' + (info ? info.count : 0) + ' 个条目 / '
+            + formatSize(info ? info.total_size : 0) + '。选择解压位置：';
+          var shown = rows.slice(0, 40);
+          shown.forEach(function (row) {
+            var line = document.createElement('div');
+            line.textContent = (row.dir ? '📁 ' : '📄 ') + row.name
+              + (row.dir ? '' : ' · ' + formatSize(row.size))
+              + (row.method === 8 ? ' · DEFLATE' : ' · 存储');
+            list.appendChild(line);
+          });
+          if (rows.length > shown.length) {
+            var more = document.createElement('div');
+            more.textContent = '… 还有 ' + (rows.length - shown.length) + ' 个条目';
+            list.appendChild(more);
+          }
+          strip.checked = !!(info && info.common_root);
+          strip.disabled = !(info && info.common_root);
+        })
+        .catch(function (error) {
+          $('zip-modal-message').textContent = '预览失败：' + error.message + '（仍可尝试解压）';
+        });
+
+      function close(result) {
+        hide(modal);
+        $('zip-modal-ok').onclick = null;
+        $('zip-modal-cancel').onclick = null;
+        resolve(result);
+      }
+      $('zip-modal-ok').onclick = function () {
+        var radios = document.getElementsByName('zip-target');
+        var mode = 'here';
+        for (var i = 0; i < radios.length; i++) {
+          if (radios[i].checked) {
+            mode = radios[i].value;
+          }
+        }
+        var stem = item.name.replace(/\.zip$/i, '');
+        var target = '';
+        if (mode === 'folder') {
+          target = state.dir ? state.dir + '/' + stem : stem;
+        } else if (mode === 'custom') {
+          var typed = custom.value.trim().replace(/^\/+|\/+$/g, '');
+          if (!typed) {
+            toast('请填写目录名', true);
+            return;
+          }
+          target = state.dir ? state.dir + '/' + typed : typed;
+        }
+        close({ target: target, strip: strip.checked });
+      };
+      $('zip-modal-cancel').onclick = function () { close(null); };
+      show(modal);
+    });
+  }
+
+  async function decompressEntry(item) {
+    var options = await openZipModal(item);
+    if (!options) {
+      return;
+    }
+    setUploadProgress('正在解压 ' + item.name + '…');
+    try {
+      var result = await api('POST', instanceBase() + '/decompress', {
+        path: item.path, target: options.target, strip: options.strip
+      });
+      setUploadProgress('');
+      toast('已解压 ' + result.files + ' 个文件到 /' + result.target
+        + (result.stripped ? '（已去掉最外层文件夹）' : ''));
+      await loadDir(state.dir);
+    } catch (error) {
+      setUploadProgress('解压失败：' + error.message);
+      toast('解压失败：' + error.message, true);
+    }
+  }
+
+  async function previewArchive(item) {
+    try {
+      var info = await api('GET', instanceBase() + '/archive?path=' + encodeURIComponent(item.path));
+      var rows = (info && info.items) || [];
+      var lines = rows.slice(0, 60).map(function (row) {
+        return (row.dir ? '📁 ' : '📄 ') + row.name
+          + (row.dir ? '' : ' · ' + formatSize(row.size));
+      });
+      if (rows.length > 60) {
+        lines.push('… 还有 ' + (rows.length - 60) + ' 个条目');
+      }
+      await ask({
+        title: '压缩包内容 · ' + item.name,
+        message: '共 ' + info.count + ' 个条目 / ' + formatSize(info.total_size)
+          + '\n' + lines.join('\n'),
+        onlyOk: true, confirmText: '关闭'
+      });
+    } catch (error) {
+      toast('预览失败：' + error.message, true);
+    }
+  }
+
+  async function handleZipUpload(event) {
+    var files = Array.prototype.slice.call(event.target.files || []);
+    if (!files.length) {
+      return;
+    }
+    for (var i = 0; i < files.length; i++) {
+      var file = files[i];
+      var relative = state.dir ? state.dir + '/' + file.name : file.name;
+      try {
+        setUploadProgress('上传压缩包 ' + (i + 1) + '/' + files.length + ' · ' + file.name);
+        await uploadChunks(file, relative);
+      } catch (error) {
+        setUploadProgress('上传中断：' + error.message);
+        toast('压缩包上传失败：' + error.message, true);
+        return;
+      }
+    }
+    setUploadProgress('');
+    toast('已上传 ' + files.length + ' 个压缩包');
+    await loadDir(state.dir);
+    var last = files[files.length - 1];
+    var lastRelative = state.dir ? state.dir + '/' + last.name : last.name;
+    var ok = await confirmBox('上传完成',
+      '是否立即解压 ' + last.name + '？可先预览内容、选目标目录、去掉最外层文件夹。', false);
+    if (ok) {
+      await decompressEntry({ name: last.name, path: lastRelative, dir: false });
+    }
+  }
+
+  /* ---- BROWSER_ZIP_BEGIN ----
+     纯 JS 生成 ZIP（STORED + UTF-8 标志），零依赖、零联网：
+     让玩家直接在浏览器里把电脑上选中的文件夹打成压缩包，无需 7-Zip。
+     节点侧 read_zip 支持 STORED(0)，上传后可直接解压。 */
+  var browserCrcTable = null;
+
+  function browserCrc32(bytes) {
+    if (!browserCrcTable) {
+      browserCrcTable = new Uint32Array(256);
+      for (var i = 0; i < 256; i++) {
+        var value = i;
+        for (var bit = 0; bit < 8; bit++) {
+          value = (value & 1) ? (0xEDB88320 ^ (value >>> 1)) : (value >>> 1);
+        }
+        browserCrcTable[i] = value >>> 0;
+      }
+    }
+    var crc = 0xFFFFFFFF;
+    for (var index = 0; index < bytes.length; index++) {
+      crc = (crc >>> 8) ^ browserCrcTable[(crc ^ bytes[index]) & 0xFF];
+    }
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  function browserName(file) {
+    var relative = file.webkitRelativePath || file.name || '';
+    var slash = relative.indexOf('/');
+    // 去掉最外层（玩家选中的那个文件夹本身），包内直接是内容。
+    if (slash >= 0) {
+      relative = relative.slice(slash + 1);
+    }
+    relative = relative.replace(/\\/g, '/');
+    var parts = relative.split('/').filter(function (part) {
+      return part && part !== '.';
+    });
+    if (!parts.length) {
+      return '';
+    }
+    if (parts.some(function (part) { return part === '..'; })) {
+      throw new Error('文件名含 ..，已拒绝');
+    }
+    return parts.join('/');
+  }
+
+  function blobToBytes(blob) {
+    if (typeof blob.arrayBuffer === 'function') {
+      return blob.arrayBuffer().then(function (buffer) {
+        return new Uint8Array(buffer);
+      });
+    }
     return new Promise(function (resolve, reject) {
       var reader = new FileReader();
-      reader.onerror = function () {
-        reject(new Error('读取本地文件失败'));
-      };
-      reader.onload = function () {
-        var result = String(reader.result || '');
-        var comma = result.indexOf(',');
-        resolve(comma >= 0 ? result.slice(comma + 1) : result);
-      };
-      reader.readAsDataURL(file);
+      reader.onload = function () { resolve(new Uint8Array(reader.result)); };
+      reader.onerror = function () { reject(new Error('读取文件失败')); };
+      reader.readAsArrayBuffer(blob);
     });
+  }
+
+  async function buildZipFromFiles(files, onProgress) {
+    var encoder = new TextEncoder();
+    var total = 0;
+    for (var t = 0; t < files.length; t++) {
+      total += files[t].size;
+    }
+    if (total > 512 * 1024 * 1024) {
+      throw new Error('文件总大小超过 512 MB，浏览器内存不足，请在电脑上用 7-Zip 打包');
+    }
+    var chunks = [];
+    var central = [];
+    var offset = 0;
+    for (var i = 0; i < files.length; i++) {
+      var file = files[i];
+      var name = browserName(file);
+      if (!name) {
+        continue;
+      }
+      var nameBytes = encoder.encode(name);
+      var data = await blobToBytes(file);
+      var crc = browserCrc32(data);
+      var local = new Uint8Array(30 + nameBytes.length);
+      var view = new DataView(local.buffer);
+      view.setUint32(0, 0x04034b50, true);
+      view.setUint16(4, 20, true);
+      view.setUint16(6, 0x0800, true);
+      view.setUint16(8, 0, true);
+      view.setUint16(10, 0, true);
+      view.setUint16(12, 23585, true);
+      view.setUint32(14, crc, true);
+      view.setUint32(18, data.length, true);
+      view.setUint32(22, data.length, true);
+      view.setUint16(26, nameBytes.length, true);
+      view.setUint16(28, 0, true);
+      local.set(nameBytes, 30);
+      chunks.push(local);
+      chunks.push(data);
+      central.push({ nameBytes: nameBytes, crc: crc, size: data.length, offset: offset });
+      offset += local.length + data.length;
+      if (onProgress) {
+        onProgress(i + 1, files.length);
+      }
+    }
+    if (!central.length) {
+      throw new Error('没有可打包的文件');
+    }
+    if (offset > 0xFFFFFFFF) {
+      throw new Error('压缩包超过 4 GB');
+    }
+    var centralOffset = offset;
+    for (var c = 0; c < central.length; c++) {
+      var entry = central[c];
+      var head = new Uint8Array(46 + entry.nameBytes.length);
+      var dv = new DataView(head.buffer);
+      dv.setUint32(0, 0x02014b50, true);
+      dv.setUint16(4, 20, true);
+      dv.setUint16(6, 20, true);
+      dv.setUint16(8, 0x0800, true);
+      dv.setUint16(10, 0, true);
+      dv.setUint16(12, 0, true);
+      dv.setUint16(14, 23585, true);
+      dv.setUint32(16, entry.crc, true);
+      dv.setUint32(20, entry.size, true);
+      dv.setUint32(24, entry.size, true);
+      dv.setUint16(28, entry.nameBytes.length, true);
+      dv.setUint16(30, 0, true);
+      dv.setUint16(32, 0, true);
+      dv.setUint16(34, 0, true);
+      dv.setUint16(36, 0, true);
+      dv.setUint32(38, 0, true);
+      dv.setUint32(42, entry.offset, true);
+      head.set(entry.nameBytes, 46);
+      chunks.push(head);
+      offset += head.length;
+    }
+    var eocd = new Uint8Array(22);
+    var ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, central.length, true);
+    ev.setUint16(10, central.length, true);
+    ev.setUint32(12, offset - centralOffset, true);
+    ev.setUint32(16, centralOffset, true);
+    ev.setUint16(20, 0, true);
+    chunks.push(eocd);
+    return new Blob(chunks, { type: 'application/zip' });
+  }
+  // ---- BROWSER_ZIP_END ----
+
+  async function handleMakeZip(event) {
+    var files = Array.prototype.slice.call(event.target.files || []);
+    if (!files.length) {
+      return;
+    }
+    try {
+      setUploadProgress('浏览器正在制作压缩包（' + files.length + ' 个文件）…');
+      var blob = await buildZipFromFiles(files, function (done, total) {
+        setUploadProgress('浏览器制作压缩包 · ' + done + '/' + total + ' …');
+      });
+      setUploadProgress('');
+      var choice = await ask({
+        title: '压缩包已制作',
+        message: '共 ' + files.length + ' 个文件 / ' + formatSize(blob.size)
+          + '。点「上传并解压」把它传到当前目录并解开；点「仅下载」保存到本地。',
+        confirmText: '上传并解压',
+        cancelText: '仅下载'
+      });
+      if (choice === true) {
+        var zipName = await ask({
+          title: '保存到服务器', message: '压缩包文件名',
+          input: true, value: 'server.zip', placeholder: 'server.zip'
+        });
+        if (!zipName) {
+          return;
+        }
+        var relative = state.dir ? state.dir + '/' + zipName : zipName;
+        // 只需要 size / slice，避免部分 WebView 不支持 File 构造器。
+        var zipFile = {
+          size: blob.size,
+          slice: function (start, end) { return blob.slice(start, end); }
+        };
+        setUploadProgress('上传压缩包 ' + zipName + '…');
+        await uploadChunks(zipFile, relative);
+        setUploadProgress('');
+        toast('已上传 ' + zipName);
+        await loadDir(state.dir);
+        await decompressEntry({ name: zipName, path: relative, dir: false });
+      } else {
+        downloadBlob(blob, 'server.zip');
+        toast('压缩包已下载到本地，可用「上传压缩包」再传进来');
+      }
+    } catch (error) {
+      setUploadProgress('制作失败：' + error.message);
+      toast('制作压缩包失败：' + error.message, true);
+    }
+  }
+
+  /* ---------------- 0.4.3：手动设置启动文件 ---------------- */
+
+  var launch = {
+    id: '',
+    name: '',
+    jars: [],
+    conf: {}
+  };
+
+  function launchBase() {
+    return '/api/instances/' + encodeURIComponent(launch.id) + '/launch';
+  }
+
+  function fillJarSelect(selectId, inputId, jars, current, placeholder) {
+    var select = $(selectId);
+    select.innerHTML = '';
+    var blank = document.createElement('option');
+    blank.value = '';
+    blank.textContent = placeholder;
+    select.appendChild(blank);
+    for (var i = 0; i < jars.length; i++) {
+      var option = document.createElement('option');
+      option.value = jars[i].path;
+      option.textContent = jars[i].path + '  (' + formatSize(jars[i].size) + ')';
+      select.appendChild(option);
+    }
+    select.value = current || '';
+    if (select.selectedIndex < 0) {
+      select.selectedIndex = 0;
+    }
+    select.onchange = function () {
+      if (select.value) {
+        $(inputId).value = select.value;
+      }
+    };
+  }
+
+  function renderLaunchResult(resolved) {
+    var box = $('launch-result');
+    var status = $('launch-status');
+    box.className = 'launch-result';
+    status.className = 'port-hint';
+    if (!resolved) {
+      status.textContent = '';
+      box.textContent = '尚未检测。';
+      return;
+    }
+    var lines = [];
+    if (resolved.ok) {
+      box.classList.add('ok');
+      status.textContent = '✓ 启动文件已就绪，可以回实例列表点「启动」。';
+      status.classList.add('ok');
+      lines.push('解析成功');
+      lines.push('启动 jar：' + (resolved.jar || ''));
+      lines.push('主类：' + (resolved.main_class || ''));
+      if (resolved.game_jar) {
+        lines.push('官方 server.jar：' + resolved.game_jar);
+      }
+      var notes = resolved.notes || [];
+      for (var i = 0; i < notes.length; i++) {
+        lines.push('· ' + notes[i]);
+      }
+    } else {
+      box.classList.add('error');
+      var first = String(resolved.error || '未知原因').split('\n')[0];
+      status.textContent = '✗ 还缺文件：' + first;
+      status.classList.add('error');
+      lines.push('尚未就绪：');
+      lines.push(String(resolved.error || '未知原因'));
+    }
+    box.textContent = lines.join('\n');
+  }
+
+  function renderLaunch(data) {
+    launch.jars = (data && data.jars) || [];
+    launch.conf = (data && data.conf) || {};
+    $('launch-crumb').textContent = (data && data.dir) || '';
+    $('launch-note').textContent = [
+      '手动设置启动文件：先把完整服务端上传到实例目录，再在这里选或填。',
+      '保存会写入实例目录的 ' + ((data && data.conf_name) || 'mcnode.conf') + '，与在文件管理里直接编辑等价。',
+      (data && data.game_jar_hint) || ''
+    ].join('\n');
+    $('launch-jar').value = launch.conf.jar || '';
+    $('launch-main').value = launch.conf.main || '';
+    $('launch-gamejar').value = launch.conf.game_jar || '';
+    $('launch-classpath').value = launch.conf.classpath || '';
+    $('launch-jvmargs').value = launch.conf.jvm_args || '';
+    fillJarSelect('launch-jar-select', 'launch-jar', launch.jars,
+      launch.conf.jar, '— 从已上传的 jar 中选择 —');
+    fillJarSelect('launch-gamejar-select', 'launch-gamejar', launch.jars,
+      launch.conf.game_jar, '— 留空自动定位 —');
+    renderLaunchResult(data && data.resolved);
+  }
+
+  async function reloadLaunch() {
+    try {
+      var data = await api('GET', launchBase());
+      renderLaunch(data);
+    } catch (error) {
+      toast('读取启动配置失败：' + error.message, true);
+      renderLaunchResult(null);
+    }
+  }
+
+  async function openLaunch(item) {
+    launch.id = item.id;
+    launch.name = item.name || item.id;
+    $('launch-title').textContent = '启动文件 · ' + launch.name;
+    $('launch-result').textContent = '正在检测…';
+    show($('launch'));
+    await reloadLaunch();
+  }
+
+  async function saveLaunch() {
+    var body = {
+      jar: $('launch-jar').value.trim(),
+      main: $('launch-main').value.trim(),
+      game_jar: $('launch-gamejar').value.trim(),
+      classpath: $('launch-classpath').value.trim(),
+      jvm_args: $('launch-jvmargs').value.trim()
+    };
+    try {
+      var data = await api('POST', launchBase(), body);
+      renderLaunch(data);
+      if (data && data.resolved && data.resolved.ok) {
+        toast('启动文件已保存，检测通过');
+      } else {
+        toast('已保存，但仍缺文件，请看下方诊断', true);
+      }
+    } catch (error) {
+      toast('保存失败：' + error.message, true);
+    }
+  }
+
+  function detectMainFromJar() {
+    var name = $('launch-jar').value.trim();
+    for (var i = 0; i < launch.jars.length; i++) {
+      if (launch.jars[i].path === name) {
+        var main = launch.jars[i].main || '';
+        if (main) {
+          $('launch-main').value = main;
+          toast('已识别主类：' + main);
+        } else {
+          toast('这个 jar 没有 MANIFEST 主类，留空即可让节点按已知入口类兜底', true);
+        }
+        return;
+      }
+    }
+    toast('请先在下拉里选一个已上传的 jar', true);
+  }
+
+  /* ---------------- 0.3.0：白名单（Horizon / Fabric 通用） ---------------- */
+  var whiteState = { id: '', name: '' };
+
+  function whiteRoot() {
+    return '/api/instances/' + encodeURIComponent(whiteState.id);
+  }
+
+  function switchRow(label, on, handler) {
+    var row = document.createElement('div');
+    row.className = 'white-switch-row';
+    var text = document.createElement('span');
+    text.textContent = label;
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = on ? 'primary' : 'ghost';
+    button.textContent = on ? '已开启' : '已关闭';
+    button.onclick = function () {
+      handler(!on);
+    };
+    row.appendChild(text);
+    row.appendChild(button);
+    return row;
+  }
+
+  function copyText(value) {
+    var finish = function (ok) {
+      toast(ok ? '已复制 ' + value : '复制失败，请手动选中', !ok);
+    };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(value).then(function () {
+        finish(true);
+      }).catch(function () {
+        finish(false);
+      });
+      return;
+    }
+    var area = document.createElement('textarea');
+    area.value = value;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    var ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch (error) {
+      ok = false;
+    }
+    document.body.removeChild(area);
+    finish(ok);
+  }
+
+  function openWhitelist(item) {
+    whiteState.id = item.id;
+    whiteState.name = item.name || item.id;
+    $('white-title').textContent = '白名单 · ' + whiteState.name;
+    $('white-crumb').textContent = '加载中';
+    show($('white'));
+    loadWhitelist();
+  }
+
+  async function loadWhitelist() {
+    try {
+      renderWhitelist(await api('GET', whiteRoot() + '/whitelist'));
+    } catch (error) {
+      toast('读取白名单失败：' + error.message, true);
+    }
+  }
+
+  function renderWhitelist(data) {
+    data = data || {};
+    var bar = $('white-switch');
+    bar.innerHTML = '';
+    bar.appendChild(switchRow('启用白名单（server.properties: white-list）', !!data.enabled, function (next) {
+      toggleWhitelist(next, null);
+    }));
+    bar.appendChild(switchRow('踢出已登录但不在名单的玩家（enforce-whitelist）', !!data.enforce, function (next) {
+      toggleWhitelist(null, next);
+    }));
+
+    $('white-crumb').textContent = (data.enabled ? '已启用' : '未启用')
+      + ' · ' + (data.count || 0) + ' 人';
+
+    var note = '白名单读写实例目录下的 server.properties（white-list / enforce-whitelist）与 whitelist.json；'
+      + 'Horizon 引擎按这两处校验，改动后需重启实例生效。';
+    if (data.online_mode) {
+      note += '\n当前 online-mode=true：UUID 来自正版账号，按离线规则推导的 UUID 可能匹配不上。';
+    } else {
+      note += '\n当前 online-mode=false：按 OfflinePlayer:玩家名 推导离线 UUID，直接填玩家名即可。';
+    }
+    $('white-note').textContent = note;
+
+    var box = $('white-list');
+    box.innerHTML = '';
+    var entries = data.entries || [];
+    if (!entries.length) {
+      var empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = data.enabled
+        ? '名单为空：白名单已开启但没有任何玩家，现在谁都进不去，先添加自己的玩家名。'
+        : '名单为空（白名单未启用，不影响进服）。';
+      box.appendChild(empty);
+      return;
+    }
+
+    entries.forEach(function (entry) {
+      var row = document.createElement('div');
+      row.className = 'file-row';
+
+      var icon = document.createElement('span');
+      icon.className = 'file-icon';
+      icon.textContent = '👤';
+      row.appendChild(icon);
+
+      var name = document.createElement('span');
+      name.className = 'file-name';
+      name.textContent = entry.name;
+      row.appendChild(name);
+
+      var uuid = document.createElement('span');
+      uuid.className = 'file-size mono';
+      uuid.textContent = entry.uuid;
+      uuid.title = entry.uuid;
+      row.appendChild(uuid);
+
+      var actions = document.createElement('span');
+      actions.className = 'file-actions';
+      actionButton(actions, '复制 UUID', 'ghost', function () {
+        copyText(entry.uuid);
+      });
+      actionButton(actions, '移除', 'danger', function () {
+        removeWhitelistPlayer(entry);
+      });
+      row.appendChild(actions);
+
+      box.appendChild(row);
+    });
+  }
+
+  async function toggleWhitelist(enabled, enforce) {
+    var body = {};
+    if (enabled !== null) {
+      body.enabled = enabled;
+    }
+    if (enforce !== null) {
+      body.enforce = enforce;
+    }
+    try {
+      var data = await api('PUT', whiteRoot() + '/whitelist', body);
+      renderWhitelist(data.whitelist);
+      toast(data.changed ? '已写入 server.properties，重启实例后生效' : '配置未变化');
+    } catch (error) {
+      toast('保存失败：' + error.message, true);
+    }
+  }
+
+  async function addWhitelistPlayer() {
+    var name = await ask({
+      title: '添加玩家到白名单',
+      message: '填玩家名。离线模式按 OfflinePlayer:玩家名 推导 UUID。',
+      input: true,
+      placeholder: '玩家名',
+      confirmText: '添加'
+    });
+    if (name === null || name === '') {
+      return;
+    }
+    try {
+      var data = await api('POST', whiteRoot() + '/whitelist', { name: name });
+      renderWhitelist(data.whitelist || (await api('GET', whiteRoot() + '/whitelist')));
+      toast('已添加 ' + name + '，重启实例后生效');
+    } catch (error) {
+      toast('添加失败：' + error.message, true);
+    }
+  }
+
+  async function removeWhitelistPlayer(entry) {
+    var ok = await confirmBox('移出白名单', '把 ' + entry.name + '（' + entry.uuid + '）移出白名单？', true);
+    if (!ok) {
+      return;
+    }
+    try {
+      var data = await api('DELETE', whiteRoot() + '/whitelist', { name: entry.name });
+      renderWhitelist(data.whitelist);
+      toast('已移除 ' + entry.name + '，重启实例后生效');
+    } catch (error) {
+      toast('移除失败：' + error.message, true);
+    }
+  }
+
+  /* ---------------- 0.3.0：Horizon 服务端 Mod（.hmod） ---------------- */
+  var modsState = { id: '', name: '' };
+
+  function modsRoot() {
+    return '/api/instances/' + encodeURIComponent(modsState.id);
+  }
+
+  function openMods(item) {
+    modsState.id = item.id;
+    modsState.name = item.name || item.id;
+    $('mods-title').textContent = 'Mods · ' + modsState.name;
+    $('mods-crumb').textContent = '加载中';
+    show($('mods'));
+    loadMods();
+  }
+
+  async function loadMods() {
+    try {
+      renderMods(await api('GET', modsRoot() + '/mods'));
+    } catch (error) {
+      toast('读取 Mod 列表失败：' + error.message, true);
+    }
+  }
+
+  function renderMods(data) {
+    data = data || {};
+    var mods = data.mods || [];
+    var dir = data.dir || 'horizon-mods';
+    $('mods-crumb').textContent = mods.length + ' 个 · ' + dir + '/';
+    $('mods-note').textContent = 'Horizon 服务端 mod 是 wasm32 编译出的 .hmod 组件，放到实例目录的 '
+      + dir + '/ 后由 Horizon 内置加载器加载；启用状态写在 '
+      + (data.index || 'horizon-mods.txt') + ' 的 mod.<id>:true|false。'
+      + '\n上传后默认启用，改动需重启实例生效；面板按「文件名去掉 .hmod」作为 mod id。';
+
+    var box = $('mods-list');
+    box.innerHTML = '';
+    if (!mods.length) {
+      var empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = '还没有 mod。点右上角「上传 .hmod」把编好的服务端 mod 传进来。';
+      box.appendChild(empty);
+      return;
+    }
+
+    mods.forEach(function (entry) {
+      var row = document.createElement('div');
+      row.className = 'file-row';
+
+      var icon = document.createElement('span');
+      icon.className = 'file-icon';
+      icon.textContent = '🧩';
+      row.appendChild(icon);
+
+      var name = document.createElement('span');
+      name.className = 'file-name';
+      name.textContent = entry.file;
+      row.appendChild(name);
+
+      var meta = document.createElement('span');
+      meta.className = 'file-size';
+      meta.textContent = formatSize(entry.size || 0);
+      row.appendChild(meta);
+
+      var badge = document.createElement('span');
+      badge.className = 'mod-badge';
+      badge.textContent = entry.enabled ? '已启用' : '已停用';
+      row.appendChild(badge);
+
+      var actions = document.createElement('span');
+      actions.className = 'file-actions';
+      actionButton(actions, entry.enabled ? '停用' : '启用', entry.enabled ? 'ghost' : 'primary', function () {
+        toggleMod(entry);
+      });
+      actionButton(actions, '删除', 'danger', function () {
+        removeMod(entry);
+      });
+      row.appendChild(actions);
+
+      box.appendChild(row);
+    });
+  }
+
+  async function toggleMod(entry) {
+    try {
+      await api('PUT', modsRoot() + '/mods', { file: entry.file, enabled: !entry.enabled });
+      toast((entry.enabled ? '已停用 ' : '已启用 ') + entry.file + '，重启实例后生效');
+      await loadMods();
+    } catch (error) {
+      toast('切换失败：' + error.message, true);
+    }
+  }
+
+  async function removeMod(entry) {
+    var ok = await confirmBox('删除 mod', '删除 ' + entry.file + '？文件会从实例目录移除。', true);
+    if (!ok) {
+      return;
+    }
+    try {
+      await api('DELETE', modsRoot() + '/mods', { file: entry.file });
+      toast('已删除 ' + entry.file);
+      await loadMods();
+    } catch (error) {
+      toast('删除失败：' + error.message, true);
+    }
+  }
+
+  async function handleModUpload(event) {
+    var files = event.target.files || [];
+    if (!files.length) {
+      return;
+    }
+    var done = 0;
+    for (var index = 0; index < files.length; index += 1) {
+      var file = files[index];
+      try {
+        var data = await readAsBase64(file);
+        await api('POST', modsRoot() + '/mods', { name: file.name, data: data, enabled: true });
+        done += 1;
+      } catch (error) {
+        toast('上传 ' + file.name + ' 失败：' + error.message, true);
+      }
+    }
+    if (done) {
+      toast('已上传 ' + done + ' 个 mod，重启实例后加载');
+    }
+    await loadMods();
   }
 
   async function copyLan() {
@@ -1023,7 +2748,7 @@
     settings.originals = {};
     settings.controls = {};
     $('settings-title').textContent = '实例设置 · ' + settings.name;
-    $('settings-crumb').textContent = 'pumpkin.toml';
+    $('settings-crumb').textContent = '读取配置文件…';
     $('settings-sections').innerHTML = '';
     $('settings-port').innerHTML = '';
     show($('settings'));
@@ -1034,12 +2759,17 @@
     try {
       var data = await api('GET', settingsBase() + '/config');
       settings.schema = data && data.schema ? data.schema : null;
+      settings.configFile = (data && data.file) || 'server.properties';
+      settings.synced = !!(data && data.synced);
       settings.values = {};
       settings.originals = {};
       settings.controls = {};
       renderSections();
-      $('settings-crumb').textContent = 'pumpkin.toml · 共 '
-        + ((settings.schema && settings.schema.total) || 0) + ' 项';
+      $('settings-crumb').textContent = settings.configFile
+        + ' · 共 ' + ((settings.schema && settings.schema.total) || 0) + ' 项'
+        + (settings.synced
+          ? ' · 已与面板同步'
+          : ' · 端口与面板不一致，请点「配置同步」');
     } catch (error) {
       toast('读取配置失败：' + error.message, true);
     }
@@ -1325,7 +3055,8 @@
       var card = el('div', 'port-card');
       var head = el('div', 'port-head');
       head.appendChild(el('strong', '', '游戏端口'));
-      head.appendChild(el('span', 'muted', 'networking.java.address'));
+      head.appendChild(el('span', 'muted',
+        (data.port_key || 'server-port') + ' · ' + (data.file || 'server.properties')));
       card.appendChild(head);
 
       var row = el('div', 'port-row');
@@ -1349,7 +3080,10 @@
       card.appendChild(hint);
 
       var extra = el('div', 'muted port-extra',
-        '关联端口 · query ' + (data.query_port || '-')
+        (data.synced
+          ? '面板与配置文件已同步'
+          : '注意：面板端口 ' + data.game_port + ' 与磁盘 ' + data.disk_port + ' 不一致，请点「配置同步」')
+        + ' · 关联端口 · query ' + (data.query_port || '-')
         + ' · management ' + (data.management_port || '-')
         + ' · bedrock ' + (data.bedrock_port || '-')
         + ' · 面板 ' + (data.panel_port || '-'));
@@ -1465,7 +3199,17 @@
       }
     };
     $('create').onclick = createInstance;
+    // 0.2.8：切换引擎时重建版本下拉（Fabric 全量 / Rust 锁定 26.3）。
+    $('new-engine').onchange = function () {
+      refreshEngineUi().catch(function (error) {
+        toast(error.message, true);
+      });
+    };
+    $('new-game').onchange = rememberFabricPick;
     $('new-port-random').onclick = randomNewPort;
+    // 0.5.3：存放路径选择。
+    $('new-storage').onchange = refreshStorageHint;
+    $('new-storage-custom').oninput = refreshStorageHint;
     $('new-port').oninput = function () {
       window.clearTimeout(checkNewPort.timer);
       checkNewPort.timer = window.setTimeout(checkNewPort, 350);
@@ -1473,6 +3217,47 @@
 
     $('settings-close').onclick = function () {
       hide($('settings'));
+    };
+    $('launch-close').onclick = function () {
+      hide($('launch'));
+    };
+    $('launch-save').onclick = saveLaunch;
+    $('launch-reload').onclick = reloadLaunch;
+    $('launch-main-detect').onclick = detectMainFromJar;
+    // 0.5.0：在线搭建与 Android 兼容修复。
+    $('setup-close').onclick = closeSetup;
+    $('setup-start').onclick = submitSetup;
+    $('setup-filter').oninput = function () {
+      filterSetupVersions(this.value);
+    };
+    $('compat-close').onclick = function () {
+      compatView.id = '';
+      hide($('compat-modal'));
+    };
+    $('compat-isolate').onclick = function () {
+      compatAct('isolate');
+    };
+    $('compat-restore').onclick = function () {
+      compatAct('restore');
+    };
+    $('compat-patch').onclick = function () {
+      compatAct('patch');
+    };
+    $('compat-auto').onclick = function () {
+      var enabled = this.getAttribute('data-enabled') !== 'false';
+      compatAct('auto', enabled);
+    };
+    // 0.5.1：面板数据 ↔ 配置文件绑定同步。
+    $('sync-close').onclick = function () {
+      syncView.id = '';
+      hide($('sync-modal'));
+    };
+    $('sync-refresh').onclick = refreshSync;
+    $('sync-from-disk').onclick = function () {
+      syncAct('from-disk');
+    };
+    $('sync-to-disk').onclick = function () {
+      syncAct('to-disk');
     };
     $('settings-save').onclick = saveSettings;
     $('settings-reset').onclick = resetSettings;
@@ -1482,6 +3267,23 @@
       });
     };
 
+    $('white-close').onclick = function () {
+      hide($('white'));
+    };
+    $('white-refresh').onclick = loadWhitelist;
+    $('white-add').onclick = function () {
+      addWhitelistPlayer();
+    };
+    $('mods-close').onclick = function () {
+      hide($('mods'));
+    };
+    $('mods-refresh').onclick = loadMods;
+    $('mods-upload').onclick = function () {
+      var input = $('mods-input');
+      input.value = '';
+      input.click();
+    };
+    $('mods-input').onchange = handleModUpload;
     $('files-close').onclick = function () {
       hide($('files'));
     };
@@ -1494,6 +3296,41 @@
     $('files-newfile').onclick = newFile;
     $('files-upload').onclick = uploadFile;
     $('files-input').onchange = handleUpload;
+    $('files-dir-upload').onclick = uploadDirectory;
+    $('files-dir-input').onchange = handleDirUpload;
+    // 0.4.1：压缩 / 解压 / 上传压缩包 / 浏览器制作压缩包 / 多选
+    $('files-compress').onclick = compressSelected;
+    $('files-upload-zip').onclick = function () {
+      var input = $('files-zip-input');
+      input.value = '';
+      input.click();
+    };
+    $('files-zip-input').onchange = handleZipUpload;
+    $('files-make-zip').onclick = function () {
+      var input = $('files-makezip-input');
+      input.setAttribute('webkitdirectory', '');
+      input.setAttribute('directory', '');
+      input.value = '';
+      input.click();
+    };
+    $('files-makezip-input').onchange = handleMakeZip;
+    $('files-select-all').onchange = function () {
+      var rows = document.querySelectorAll('#files-list .file-row[data-path]');
+      var turnOn = this.checked;
+      for (var i = 0; i < rows.length; i++) {
+        var path = rows[i].getAttribute('data-path');
+        var box = rows[i].querySelector('.file-check');
+        if (turnOn) {
+          state.selected[path] = true;
+        } else {
+          delete state.selected[path];
+        }
+        if (box) {
+          box.checked = turnOn;
+        }
+      }
+      updateSelectionBar();
+    };
     $('editor-save').onclick = saveFile;
     $('editor-close').onclick = function () {
       state.editing = null;
@@ -1521,6 +3358,18 @@
     initLan();
     loadStatus();
     loadNet();
+    // 0.2.8：初始化引擎/版本下拉（含 JRE 就绪状态提示）。
+    loadEngines().catch(function (error) {
+      toast('读取引擎清单失败：' + error.message, true);
+    });
+    // 0.5.3：资源实时监测与存放路径选项。
+    loadStorageRoots().then(refreshStorageHint);
+    loadMetrics().catch(function () {});
+    if (!metricsTimer) {
+      metricsTimer = window.setInterval(function () {
+        loadMetrics().catch(function () {});
+      }, 3000);
+    }
   }
 
   if (document.readyState === 'loading') {

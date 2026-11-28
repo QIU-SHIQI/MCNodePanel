@@ -2,16 +2,27 @@
 //! 单进程、零外部依赖、无异步运行时，可用 rustc 直接交叉编译到 Android。
 
 mod api;
+mod compat;
 mod config;
+mod config_sync;
 mod console;
+mod fabric;
+mod fabric_api;
 mod files;
 mod http;
 mod json;
+mod jvm;
 mod manager;
+mod metrics;
+mod mods;
+mod net;
 mod panel;
 mod ports;
 mod pumpkin;
+mod setup;
 mod toml;
+mod whitelist;
+mod zip;
 
 use config::CreateRequest;
 use http::{Request, Response};
@@ -20,11 +31,22 @@ use manager::NodeState;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-pub const VERSION: &str = "0.2.5";
+pub const VERSION: &str = "0.5.3";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // 0.5.0：独立 JVM 子进程入口。必须在 NodeState::load 之前分派，
+    // 子进程不碰 node.toml、不监听面板端口，只按 plan 建 VM 跑主类。
+    if args.first().map(String::as_str) == Some("run-java") {
+        let code = jvm::run_java_entry(&args[1..]);
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let _ = std::io::Write::flush(&mut std::io::stderr());
+        std::process::exit(code);
+    }
+
     let mut command = "serve".to_owned();
     let mut directory: Option<String> = None;
     let mut i = 0;
@@ -79,6 +101,16 @@ fn main() {
     let shared = Arc::new(Mutex::new(state));
     println!("[mc-node] 面板已启动: http://{bind}/  （免令牌，局域网可直接访问）");
 
+    // 0.5.0：进程守护。默认情况下实例被 mod 的 System.exit 停掉后自动拉起，
+    // 节点本身常驻，控制台缓冲与轮询不中断。用户显式点「停止」才会关闭守护。
+    let watchdog_state = Arc::clone(&shared);
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(2));
+        if let Ok(mut guard) = watchdog_state.lock() {
+            guard.supervise_tick();
+        }
+    });
+
     let handler: http::Handler = Arc::new(move |request| api::handle(&shared, request));
     if let Err(error) = http::serve(bind, handler) {
         eprintln!("[mc-node] 面板服务失败: {error}");
@@ -96,9 +128,14 @@ pub fn status(state: &mut NodeState) -> Json {
         .iter()
         .filter(|value| value.get("phase").and_then(Json::as_str) == Some("running"))
         .count();
+    let engine = if state.config.horizon() {
+        "Horizon 26.3 (Rust)"
+    } else {
+        "Pumpkin 26.3 (Rust)"
+    };
     crate::json! {
         "version" => VERSION,
-        "engine" => "Pumpkin 26.3 (Rust)",
+        "engine" => engine,
         "total" => instances.len(),
         "running" => running,
         "instances" => Json::Arr(instances),

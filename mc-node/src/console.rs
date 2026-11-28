@@ -31,7 +31,8 @@ pub struct Console {
     lines: VecDeque<Entry>,
     seq: u64,
     dropped: u64,
-    stdin: Option<ChildStdin>,
+    /// 0.2.8 起为多态写端：子进程是 ChildStdin，Fabric 引擎是同进程 JVM 的 socket 写端。
+    stdin: Option<Box<dyn Write + Send>>,
     log: Option<File>,
     /// stopped：未运行 / running：进程在跑 / exited：进程已退出
     phase: &'static str,
@@ -133,7 +134,10 @@ impl Console {
         crate::json! {
             "phase" => self.phase,
             "running" => self.phase == "running",
-            "connected" => self.stdin.is_some(),
+            // 0.5.0：控制台是「面板会话」，不是进程管道。进程退出后会话仍然在线：
+            // 环形缓冲、seq 游标、前端轮询全部保留，自动重启或手动启动会无缝续上。
+            "connected" => true,
+            "process_alive" => self.phase == "running",
             "exit_code" => match self.exit_code { Some(code) => Json::from(code), None => Json::Null },
             "pid" => match self.pid { Some(pid) => Json::from(pid), None => Json::Null },
             "seq" => last_seq,
@@ -174,6 +178,7 @@ impl Console {
     }
 
     /// 进程确认退出（stop / 状态轮询发现 try_wait 有结果）。
+    /// 0.5.0：只清进程相关句柄，控制台缓冲与会话保持不变。
     pub fn mark_exited(&mut self, code: Option<i32>) {
         self.stdin = None;
         self.log = None;
@@ -186,10 +191,14 @@ impl Console {
         self.open_pipes = 0;
         self.exit_code = code;
         let text = match code {
-            Some(code) => format!("进程已退出（exit code {code}），控制台连接已断开"),
-            None => "进程已退出，控制台连接已断开".to_owned(),
+            Some(code) => format!("进程已退出（exit code {code}），控制台会话保持在线"),
+            None => "进程已退出，控制台会话保持在线".to_owned(),
         };
         self.push("sys", text);
+        self.push(
+            "sys",
+            "进程守护已接管：若这是意外退出会自动重启；也可直接点「启动」重新开服。",
+        );
     }
 
     fn pipe_closed(&mut self) {
@@ -199,7 +208,7 @@ impl Console {
             self.stdin = None;
             self.log = None;
             self.pid = None;
-            self.push("sys", "stdout / stderr 已全部关闭，进程已结束".to_owned());
+            self.push("sys", "stdout / stderr 已全部关闭，服务端进程已结束（控制台会话保持在线）".to_owned());
         }
     }
 }
@@ -215,7 +224,7 @@ pub fn attach(
 ) {
     {
         let mut console = handle(shared);
-        console.stdin = Some(stdin);
+        console.stdin = Some(Box::new(stdin));
         console.log = log;
         console.phase = "running";
         console.exit_code = None;

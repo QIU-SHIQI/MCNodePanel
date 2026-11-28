@@ -1,15 +1,24 @@
 # 构建缓存与中间产物（不要在仓库里存几百 MB 的缓存）
 target/
 build-local/
+# Windows 上目录被占用时打包脚本会改名遗留 build-local.stale-*，每个约 2 GB，
+# 必须单独排除；不能写成 build-local*（会误伤 build-local-compact-check.js）。
+build-local.stale-*/
 .build-tmp/
 packaging/__pycache__/
 __pycache__/
 *.pyc
+*.class
+*.o
+*.rmeta
 
 # 大文件：Pumpkin 二进制、frp 客户端、构建出的 APK（APK 由 GitHub Actions artifact 提供）
 packaging/frpc_linux_arm64_noupx
 output/*.apk
 output/*.idsig
+
+# 本地 AI 工作区数据（会话记录、记忆日志），属于个人环境，不随代码分发
+.workbuddy/
 
 # 签名材料：只放 GitHub Secrets，绝不入库
 *.jks

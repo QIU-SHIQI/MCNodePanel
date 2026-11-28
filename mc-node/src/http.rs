@@ -4,6 +4,7 @@ use crate::json::Json;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -71,6 +72,9 @@ pub struct Response {
     pub status: u16,
     pub content_type: &'static str,
     pub body: Vec<u8>,
+    /// 0.4.1：可选的文件流响应体。设置后 `write_to` 直接从文件分块写出，
+    /// 下载几百 MB 的压缩包也不会把内容读进内存。
+    pub body_file: Option<PathBuf>,
     pub headers: Vec<(String, String)>,
 }
 
@@ -80,6 +84,7 @@ impl Response {
             status,
             content_type,
             body: body.into().into_bytes(),
+            body_file: None,
             headers: Vec::new(),
         }
     }
@@ -108,6 +113,24 @@ impl Response {
         Self::json(status, &crate::json! { "error" => message })
     }
 
+    /// 0.4.1：把实例目录里的文件作为附件流式回传（下载 zip / 任意文件）。
+    pub fn file(status: u16, content_type: &'static str, path: PathBuf, filename: &str) -> Self {
+        Self {
+            status,
+            content_type,
+            body: Vec::new(),
+            body_file: Some(path),
+            headers: vec![(
+                "Content-Disposition".into(),
+                format!(
+                    "attachment; filename=\"{}\"; filename*=UTF-8''{}",
+                    ascii_filename(filename),
+                    rfc5987(filename)
+                ),
+            )],
+        }
+    }
+
     fn status_text(status: u16) -> &'static str {
         match status {
             200 => "OK",
@@ -118,27 +141,79 @@ impl Response {
             403 => "Forbidden",
             404 => "Not Found",
             409 => "Conflict",
+            413 => "Payload Too Large",
             500 => "Internal Server Error",
             _ => "Unknown",
         }
     }
 
     fn write_to(&self, stream: &mut TcpStream) {
+        let length = match &self.body_file {
+            Some(path) => std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0),
+            None => self.body.len() as u64,
+        };
         let mut head = format!(
             "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n",
             self.status,
             Self::status_text(self.status),
             self.content_type,
-            self.body.len()
+            length
         );
         for (name, value) in &self.headers {
             head.push_str(&format!("{}: {}\r\n", name, value));
         }
         head.push_str("Connection: close\r\n\r\n");
-        let _ = stream.write_all(head.as_bytes());
-        let _ = stream.write_all(&self.body);
+        if stream.write_all(head.as_bytes()).is_err() {
+            return;
+        }
+        if let Some(path) = &self.body_file {
+            match std::fs::File::open(path) {
+                Ok(mut file) => {
+                    let mut buffer = [0u8; 64 * 1024];
+                    loop {
+                        let read = match file.read(&mut buffer) {
+                            Ok(count) => count,
+                            Err(_) => 0,
+                        };
+                        if read == 0 || stream.write_all(&buffer[..read]).is_err() {
+                            break;
+                        }
+                    }
+                }
+                Err(error) => eprintln!("[mc-node] 下载文件打开失败: {error}"),
+            }
+        } else {
+            let _ = stream.write_all(&self.body);
+        }
         let _ = stream.flush();
     }
+}
+
+/// Content-Disposition 的 ASCII 回退名。
+fn ascii_filename(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c.is_ascii() && !matches!(c, '"' | '\\' | '\r' | '\n') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// RFC 5987 百分号编码，供 `filename*=` 携带中文文件名。
+fn rfc5987(value: &str) -> String {
+    let mut out = String::new();
+    for &byte in value.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 pub type Handler = Arc<dyn Fn(&Request) -> Response + Send + Sync>;
@@ -192,7 +267,19 @@ fn handle_client(
         .get("content-length")
         .and_then(|value| value.parse().ok())
         .unwrap_or(0);
-    let mut body = vec![0u8; length.min(4 * 1024 * 1024)];
+    // 0.4.1：分块上传走 base64，2 MB 原块 -> 约 2.7 MB 请求体，旧 4 MB 上限会
+    // 把稍大的块静默截断导致文件写花。放宽到 16 MB，超限则明确报错而不是截断。
+    const MAX_BODY: usize = 16 * 1024 * 1024;
+    if length > MAX_BODY {
+        Response::text(
+            413,
+            "application/json; charset=utf-8",
+            "{\"error\":\"请求体超过 16 MB，请调小上传分块后重试\"}",
+        )
+        .write_to(&mut stream);
+        return Ok(());
+    }
+    let mut body = vec![0u8; length];
     if !body.is_empty() {
         reader.read_exact(&mut body)?;
     }

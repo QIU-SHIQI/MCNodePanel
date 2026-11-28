@@ -24,6 +24,21 @@ impl Value {
             _ => None,
         }
     }
+
+    /// 0.2.8：读 jvm_xmx_mb 等整数字段（TOML 数字统一存 f64）。
+    pub fn as_u64(&self) -> Option<u64> {
+        match self {
+            Value::Num(value) if *value >= 0.0 => Some(*value as u64),
+            _ => None,
+        }
+    }
+
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Value::Num(value) => Some(*value as i64),
+            _ => None,
+        }
+    }
 }
 
 pub type Table = BTreeMap<String, Value>;

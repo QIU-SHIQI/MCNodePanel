@@ -40,41 +40,123 @@
 <main>
   <section id="overview" class="stats"></section>
 
+  <!-- 0.5.3：手机资源实时监测（运行内存 / 存储空间 / 进程内存） -->
+  <section id="metrics" class="card metrics hidden">
+    <div class="card-head">
+      <h2>资源监测</h2>
+      <span id="metrics-note" class="muted">每 3 秒自动刷新</span>
+    </div>
+    <div class="metrics-grid">
+      <div class="metric">
+        <div class="metric-head">
+          <span>运行内存（RAM）</span>
+          <span id="metrics-ram-text" class="mono">-</span>
+        </div>
+        <div class="metric-track">
+          <div id="metrics-ram-bar" class="metric-bar" style="width:0%"></div>
+        </div>
+      </div>
+      <div class="metric">
+        <div class="metric-head">
+          <span id="metrics-disk-label">存储空间（节点数据）</span>
+          <span id="metrics-disk-text" class="mono">-</span>
+        </div>
+        <div class="metric-track">
+          <div id="metrics-disk-bar" class="metric-bar disk" style="width:0%"></div>
+        </div>
+      </div>
+      <div id="metrics-proc" class="metric-proc muted">进程内存读取中…</div>
+    </div>
+  </section>
+
   <section class="card">
     <div class="card-head">
       <h2>新建实例</h2>
       <button id="toggle-create" class="ghost" type="button">展开 / 收起</button>
     </div>
     <div id="create-body" class="form hidden">
-      <label>实例名称<input id="new-name" type="text" value="我的世界" maxlength="32"></label>
-      <label>MOTD<input id="new-motd" type="text" value="A Pumpkin 26.3 Server"></label>
-      <label>游戏模式
-        <select id="new-mode">
-          <option value="survival">survival</option>
-          <option value="creative">creative</option>
-          <option value="adventure">adventure</option>
-          <option value="spectator">spectator</option>
-        </select>
-      </label>
-      <label>难度
-        <select id="new-difficulty">
-          <option value="easy">easy</option>
-          <option value="normal">normal</option>
-          <option value="hard">hard</option>
-          <option value="peaceful">peaceful</option>
-        </select>
-      </label>
-      <label>人数上限<input id="new-max" type="number" min="1" max="200" value="20"></label>
-      <label>视距<input id="new-view" type="number" min="2" max="32" value="10"></label>
-      <label class="check"><input id="new-online" type="checkbox"> 正版验证 (online-mode)</label>
-      <label class="check"><input id="new-autostart" type="checkbox"> 随节点自启</label>
-      <div class="port-field">
-        <span class="port-label">游戏端口</span>
-        <input id="new-port" type="number" min="1" max="65535" placeholder="留空 = 自动随机分配">
-        <button id="new-port-random" class="ghost" type="button">随机</button>
-        <span id="new-port-hint" class="port-hint">留空则自动随机分配未占用端口</span>
-      </div>
-      <div class="row">
+      <fieldset class="form-group">
+        <legend>基础信息</legend>
+        <label>实例名称<input id="new-name" type="text" value="我的世界" maxlength="32"></label>
+        <label>引擎类型
+          <select id="new-engine">
+            <option value="fabric">Java 版（Fabric，可在线搭建）</option>
+            <option value="horizon">Rust（Horizon 26.3）</option>
+          </select>
+        </label>
+        <div id="new-engine-hint" class="port-hint form-wide">Java 版创建后点实例卡片的「在线搭建」即可联网自动装好 Fabric 服务端；也可以自己把电脑上装好的整份服务端上传进来。Rust(Horizon) 引擎使用随包 26.3 预编译产物与预置世界。</div>
+      </fieldset>
+
+      <fieldset class="form-group">
+        <legend>版本与运行时</legend>
+        <label>游戏版本
+          <select id="new-game">
+            <option value="26.3">26.3</option>
+          </select>
+        </label>
+        <label>Java 版本
+          <select id="new-java">
+            <option value="0">自动（按游戏版本匹配）</option>
+            <option value="17">Java 17</option>
+            <option value="21">Java 21</option>
+            <option value="25">Java 25</option>
+          </select>
+        </label>
+      </fieldset>
+
+      <fieldset class="form-group">
+        <legend>世界与玩法</legend>
+        <label class="form-wide">MOTD<input id="new-motd" type="text" value="A MC Node Server"></label>
+        <label>游戏模式
+          <select id="new-mode">
+            <option value="survival">survival</option>
+            <option value="creative">creative</option>
+            <option value="adventure">adventure</option>
+            <option value="spectator">spectator</option>
+          </select>
+        </label>
+        <label>难度
+          <select id="new-difficulty">
+            <option value="easy">easy</option>
+            <option value="normal">normal</option>
+            <option value="hard">hard</option>
+            <option value="peaceful">peaceful</option>
+          </select>
+        </label>
+        <label>人数上限<input id="new-max" type="number" min="1" max="200" value="20"></label>
+        <label>视距<input id="new-view" type="number" min="2" max="32" value="10"></label>
+      </fieldset>
+
+      <fieldset class="form-group">
+        <legend>网络与选项</legend>
+        <div class="port-field form-wide">
+          <span class="port-label">游戏端口</span>
+          <input id="new-port" type="number" min="1" max="65535" placeholder="留空 = 自动随机分配">
+          <button id="new-port-random" class="ghost" type="button">随机</button>
+          <span id="new-port-hint" class="port-hint">留空则自动随机分配未占用端口</span>
+        </div>
+        <label class="check"><input id="new-online" type="checkbox"> 正版验证 (online-mode)</label>
+        <label class="check"><input id="new-autostart" type="checkbox"> 随节点自启</label>
+      </fieldset>
+
+      <!-- 0.5.3：创建实例时可选择文件存放路径 -->
+      <fieldset class="form-group">
+        <legend>存放路径</legend>
+        <label>存储位置
+          <select id="new-storage">
+            <option value="default">应用私有目录（默认，推荐）</option>
+            <option value="external">应用外部目录（卸载可保留）</option>
+            <option value="shared">手机共享存储（/storage/emulated/0/MCNode）</option>
+            <option value="custom">自定义路径…</option>
+          </select>
+        </label>
+        <label id="new-storage-custom-row" class="form-wide hidden">自定义父目录
+          <input id="new-storage-custom" type="text" placeholder="例如 /storage/emulated/0/MyServers 或 servers" autocomplete="off">
+        </label>
+        <div id="new-storage-hint" class="port-hint form-wide">实例文件会放在所选位置的 &lt;实例ID&gt;/ 子目录里；自定义路径必须在节点目录、应用外部目录或手机共享存储内，方便用文件管理器直接查看存档。</div>
+      </fieldset>
+
+      <div class="row form-submit">
         <button id="create" class="primary" type="button">创建实例</button>
       </div>
     </div>
@@ -102,6 +184,117 @@
   </div>
 </div>
 
+<!-- 0.4.1：解压选项弹窗（预览包内容 + 选择目标目录 + 是否剥外层） -->
+<div id="zip-modal" class="modal hidden">
+  <div class="modal-box">
+    <h3 id="zip-modal-title">解压压缩包</h3>
+    <p id="zip-modal-message" class="modal-message"></p>
+    <div id="zip-modal-list" class="zip-list"></div>
+    <div class="zip-options">
+      <label><input type="radio" name="zip-target" value="here" checked> 解压到当前目录</label>
+      <label><input type="radio" name="zip-target" value="folder"> 新建同名文件夹</label>
+      <label><input type="radio" name="zip-target" value="custom"> 指定目录名</label>
+      <input id="zip-modal-custom" type="text" placeholder="例如 my-server（相对当前目录）" autocomplete="off">
+      <label><input id="zip-modal-strip" type="checkbox" checked> 自动去掉最外层文件夹</label>
+    </div>
+    <div class="modal-actions">
+      <button id="zip-modal-cancel" class="ghost" type="button">取消</button>
+      <button id="zip-modal-ok" class="primary" type="button">开始解压</button>
+    </div>
+  </div>
+</div>
+
+<!-- 0.5.1 重排：Fabric 服务端在线搭建（三段式 + 进度可视 + 分区） -->
+<div id="setup-modal" class="modal hidden">
+  <div class="modal-box wide">
+    <div class="modal-head">
+      <div class="modal-head-text">
+        <h3 id="setup-title">在线搭建 Fabric 服务端</h3>
+        <p class="modal-sub">随包 Fabric Installer 本地生成 · 全量官方版本（含 26.x 与快照）</p>
+      </div>
+      <span id="setup-badge" class="modal-badge">准备中</span>
+    </div>
+    <div class="modal-body">
+      <p id="setup-net" class="modal-message">正在检查手机网络与 Fabric 官方版本列表…</p>
+      <div class="setup-progress">
+        <div class="setup-progress-head">
+          <span id="setup-step">准备中</span>
+          <span id="setup-percent">0%</span>
+        </div>
+        <div class="setup-progress-track">
+          <div id="setup-progress-bar" class="setup-progress-bar"></div>
+        </div>
+      </div>
+      <h4 class="sync-subtitle">版本选择 <span id="setup-count" class="muted">正在读取…</span></h4>
+      <div class="setup-version-filter">
+        <input id="setup-filter" type="search" placeholder="搜索版本：26.3 / 1.21 / snapshot …" autocomplete="off">
+      </div>
+      <div class="setup-fields">
+        <label>游戏版本<select id="setup-game"></select></label>
+        <label>Loader<select id="setup-loader"></select></label>
+        <label>Installer<select id="setup-installer"></select></label>
+      </div>
+      <h4 class="sync-subtitle">搭建日志</h4>
+      <pre id="setup-log" class="setup-log" aria-live="polite"></pre>
+    </div>
+    <div class="modal-actions">
+      <button id="setup-close" class="ghost" type="button">关闭</button>
+      <button id="setup-start" class="primary" type="button">开始搭建</button>
+    </div>
+  </div>
+</div>
+
+<!-- 0.5.1 重排：Android 兼容修复（隔离 / 还原问题 Mod、原生库补丁） -->
+<div id="compat-modal" class="modal hidden">
+  <div class="modal-box wide">
+    <div class="modal-head">
+      <div class="modal-head-text">
+        <h3 id="compat-title">Android 兼容修复</h3>
+        <p class="modal-sub">原生库兼容与问题 Mod 隔离</p>
+      </div>
+      <span class="modal-badge">实例工具</span>
+    </div>
+    <div class="modal-body">
+      <p class="modal-message">服务器若反复自动重启，多半是某个 Mod 的原生库在 Android 上加载失败后主动停服。</p>
+      <h4 class="sync-subtitle">处理日志</h4>
+      <pre id="compat-log" class="setup-log"></pre>
+    </div>
+    <div class="modal-actions compat-actions">
+      <button id="compat-close" class="ghost" type="button">关闭</button>
+      <button id="compat-isolate" class="ghost" type="button">隔离问题 Mod</button>
+      <button id="compat-restore" class="ghost" type="button">还原全部</button>
+      <button id="compat-patch" class="ghost" type="button">原生库补丁</button>
+      <button id="compat-auto" class="primary" type="button" data-enabled="false">自动隔离：开</button>
+    </div>
+  </div>
+</div>
+
+<!-- 0.5.1：面板数据 ↔ 配置文件绑定同步 -->
+<div id="sync-modal" class="modal hidden">
+  <div class="modal-box wide">
+    <div class="modal-head">
+      <div class="modal-head-text">
+        <h3 id="sync-title">配置同步</h3>
+        <p class="modal-sub">面板数据与实例配置文件的绑定状态</p>
+      </div>
+      <span id="sync-badge" class="modal-badge">检查中</span>
+    </div>
+    <div class="modal-body">
+      <p id="sync-summary" class="modal-message">正在读取绑定状态…</p>
+      <h4 class="sync-subtitle">面板数据 ↔ 磁盘配置</h4>
+      <div id="sync-bindings" class="sync-bindings"></div>
+      <h4 class="sync-subtitle">绑定文件</h4>
+      <div id="sync-files" class="sync-files"></div>
+    </div>
+    <div class="modal-actions sync-actions">
+      <button id="sync-close" class="ghost" type="button">关闭</button>
+      <button id="sync-refresh" class="ghost" type="button">重新检查</button>
+      <button id="sync-from-disk" class="primary" type="button">从磁盘刷新面板</button>
+      <button id="sync-to-disk" class="ghost" type="button">把面板写回磁盘</button>
+    </div>
+  </div>
+</div>
+
 <!-- 文件管理抽屉 -->
 <div id="files" class="drawer hidden">
   <div class="drawer-head">
@@ -113,11 +306,25 @@
       <button id="files-refresh" class="ghost" type="button">刷新</button>
       <button id="files-mkdir" class="ghost" type="button">新建文件夹</button>
       <button id="files-newfile" class="ghost" type="button">新建文件</button>
-      <button id="files-upload" class="primary" type="button">上传文件</button>
+      <button id="files-upload" class="ghost" type="button">上传文件</button>
+      <button id="files-dir-upload" class="primary" type="button">上传服务器目录</button>
       <button id="files-close" class="ghost" type="button">关闭</button>
     </div>
     <input id="files-input" type="file" class="hidden">
+    <input id="files-dir-input" type="file" webkitdirectory directory multiple class="hidden">
+    <input id="files-zip-input" type="file" accept=".zip,application/zip" multiple class="hidden">
+    <input id="files-makezip-input" type="file" webkitdirectory directory multiple class="hidden">
   </div>
+  <!-- 0.4.1：压缩工具条（参考 MCSManager / Pterodactyl 的文件管理） -->
+  <div class="file-tools">
+    <label class="check-all"><input id="files-select-all" type="checkbox"> 全选</label>
+    <span id="files-selected" class="muted">已选 0 项</span>
+    <button id="files-compress" class="ghost" type="button">压缩选中</button>
+    <button id="files-upload-zip" class="ghost" type="button">上传压缩包</button>
+    <button id="files-make-zip" class="ghost" type="button">浏览器制作压缩包</button>
+  </div>
+  <div id="files-progress" class="crumb hidden" style="padding:8px 14px;white-space:normal;line-height:1.6;"></div>
+  <div id="files-note" class="white-note" style="margin:8px 14px;">手机只提供运行环境，<strong>不联网、不安装服务器</strong>：服务端文件由玩家放进实例目录。<br><strong>0.4.1 压缩/解压：</strong>勾选后「压缩选中」在手机上直接生成 ZIP（自动 DEFLATE 压缩，可点文件「下载」取回）；「上传压缩包」把电脑上的 .zip 传进来并可一键解压；「浏览器制作压缩包」可直接在浏览器里把电脑上选中的文件夹打成 ZIP，<strong>不用装 7-Zip</strong>。每行文件也有「下载 / 压缩 / 解压 / 预览」。<br>Java 实例需在电脑上备好<strong>完整服务端</strong>：<code>fabric-server-launch.jar</code> + <code>libraries/</code> + <code>versions/</code> + <strong>官方原版 <code>server.jar</code></strong>（约 50 MB，Fabric launcher 必需，缺它会报 "Missing game jar"）。放好后可点实例卡片上的<strong>「启动文件」</strong>手动指定启动 jar / 主类 / server.jar，或用 <code>mcnode.conf</code> 写 <code>jar=</code> / <code>main=</code> / <code>game_jar=</code> / <code>jvm_args=</code>。受 JNI 限制，一次打开 App 只能启动一次 Java 实例。</div>
   <div class="drawer-body">
     <div id="files-list" class="file-list"></div>
     <div id="files-editor" class="editor hidden">
@@ -155,6 +362,51 @@
   </div>
 </div>
 
+<!-- 0.4.3：手动设置启动文件（Java 实例） -->
+<div id="launch" class="drawer hidden">
+  <div class="drawer-head">
+    <div class="drawer-title">
+      <strong id="launch-title">启动文件</strong>
+      <span id="launch-crumb" class="crumb"></span>
+    </div>
+    <div class="drawer-actions">
+      <button id="launch-save" class="primary" type="button">保存并检测</button>
+      <button id="launch-reload" class="ghost" type="button">重新检测</button>
+      <button id="launch-close" class="ghost" type="button">关闭</button>
+    </div>
+  </div>
+  <div class="drawer-body">
+    <div id="launch-note" class="white-note"></div>
+    <div id="launch-status" class="port-hint"></div>
+    <div class="launch-form">
+      <label class="launch-field">
+        <span>启动 jar <em>· 实例目录内的文件名，留空则自动挑选</em></span>
+        <select id="launch-jar-select"></select>
+        <input id="launch-jar" type="text" placeholder="fabric-server-launch.jar" autocomplete="off">
+      </label>
+      <label class="launch-field">
+        <span>主类 <em>· 留空自动从 jar 的 MANIFEST / 类名识别</em></span>
+        <input id="launch-main" type="text" placeholder="net.fabricmc.loader.impl.launch.server.FabricServerLauncher" autocomplete="off">
+        <button id="launch-main-detect" class="ghost" type="button">按所选 jar 自动识别</button>
+      </label>
+      <label class="launch-field">
+        <span>官方原版 server.jar <em>· Fabric launcher 必需，留空自动定位</em></span>
+        <select id="launch-gamejar-select"></select>
+        <input id="launch-gamejar" type="text" placeholder="server.jar 或 versions/26.3/server.jar" autocomplete="off">
+      </label>
+      <label class="launch-field">
+        <span>附加 classpath <em>· 可选，冒号分隔，相对实例目录</em></span>
+        <input id="launch-classpath" type="text" placeholder="extra.jar:libs/*" autocomplete="off">
+      </label>
+      <label class="launch-field">
+        <span>附加 JVM 参数 <em>· 可选，空格分隔</em></span>
+        <input id="launch-jvmargs" type="text" placeholder="-XX:+UseSerialGC" autocomplete="off">
+      </label>
+    </div>
+    <div id="launch-result" class="launch-result"></div>
+  </div>
+</div>
+
 <!-- 实例控制台：真实 stdout / stderr 实时流 + stdin 命令输入 -->
 <div id="console" class="drawer console-drawer hidden">
   <div class="drawer-head">
@@ -175,6 +427,46 @@
   <div class="console-input">
     <input id="console-command" type="text" placeholder="实例未运行，无法发送命令" autocomplete="off" spellcheck="false" disabled>
     <button id="console-send" class="primary" type="button" disabled>发送</button>
+  </div>
+</div>
+
+<!-- 0.3.0：白名单抽屉（Horizon / Fabric 通用，读写 server.properties + whitelist.json） -->
+<div id="white" class="drawer hidden">
+  <div class="drawer-head">
+    <div class="drawer-title">
+      <strong id="white-title">白名单</strong>
+      <span id="white-crumb" class="crumb">未加载</span>
+    </div>
+    <div class="drawer-actions">
+      <button id="white-add" class="primary" type="button">添加玩家</button>
+      <button id="white-refresh" class="ghost" type="button">刷新</button>
+      <button id="white-close" class="ghost" type="button">关闭</button>
+    </div>
+  </div>
+  <div class="drawer-body">
+    <div id="white-switch" class="white-switch"></div>
+    <div id="white-note" class="white-note"></div>
+    <div id="white-list" class="file-list"></div>
+  </div>
+</div>
+
+<!-- 0.3.0：Horizon 服务端 Mod 抽屉（.hmod 放 horizon-mods 目录，开关写 horizon-mods.txt） -->
+<div id="mods" class="drawer hidden">
+  <div class="drawer-head">
+    <div class="drawer-title">
+      <strong id="mods-title">Mods</strong>
+      <span id="mods-crumb" class="crumb">未加载</span>
+    </div>
+    <div class="drawer-actions">
+      <button id="mods-upload" class="primary" type="button">上传 .hmod</button>
+      <button id="mods-refresh" class="ghost" type="button">刷新</button>
+      <button id="mods-close" class="ghost" type="button">关闭</button>
+    </div>
+    <input id="mods-input" type="file" accept=".hmod" multiple class="hidden">
+  </div>
+  <div class="drawer-body">
+    <div id="mods-note" class="white-note"></div>
+    <div id="mods-list" class="file-list"></div>
   </div>
 </div>
 
