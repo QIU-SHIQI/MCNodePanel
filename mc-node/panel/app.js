@@ -334,6 +334,23 @@
       }
       return;
     }
+    var cpu = data.cpu || {};
+    var cpuBar = $('metrics-cpu-bar');
+    var cores = Number(cpu.cores) || 0;
+    $('metrics-cpu-label').textContent = 'CPU 占用' + (cores > 0 ? '（' + cores + ' 核）' : '');
+    if (cpu.ready === false) {
+      cpuBar.style.width = '0%';
+      cpuBar.classList.remove('hot');
+      $('metrics-cpu-text').textContent = '测量中…';
+    } else {
+      var cpuPercent = Number(cpu.percent) || 0;
+      cpuBar.style.width = Math.max(0, Math.min(100, cpuPercent)) + '%';
+      cpuBar.classList.toggle('hot', cpuPercent >= 85);
+      $('metrics-cpu-text').textContent = cpuPercent + '%（节点 '
+        + (Number(cpu.node_percent) || 0).toFixed(1) + '% · 服务端 '
+        + (Number(cpu.java_percent) || 0).toFixed(1) + '%）';
+    }
+
     var ram = data.ram || {};
     var percent = Number(ram.percent) || 0;
     var bar = $('metrics-ram-bar');

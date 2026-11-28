@@ -349,6 +349,11 @@ textarea:focus {
   background: linear-gradient(90deg, var(--ok), var(--brand));
 }
 
+/* 0.5.5：CPU 用另一组色，和内存/存储一眼能区分 */
+.metric-bar.cpu {
+  background: linear-gradient(90deg, var(--brand-2), var(--warn));
+}
+
 .metric-bar.hot {
   background: linear-gradient(90deg, var(--warn), var(--danger));
 }

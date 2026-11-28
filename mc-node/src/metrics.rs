@@ -1,6 +1,9 @@
 //! 0.5.3：手机资源实时监测 —— 运行内存（RAM）与存储空间、节点/Java 进程内存。
+//! 0.5.5：新增 CPU 占用（全核 / 每核 / 节点与 Java 子进程）。
 //!
 //! 零依赖实现：
+//!   - CPU：读 /proc/stat 的累计 jiffies，与上一次采样做差分；进程级读
+//!     /proc/<pid>/stat 的 utime+stime，同样差分后按「占单核百分比」折算；
 //!   - RAM / Swap / 进程 RSS：直接读 /proc（Android 与 Linux 通用）；
 //!   - 存储容量：Linux/Android 下用 statvfs（bionic 与 glibc 的 LP64 布局一致），
 //!     其它平台（本机 Windows 调试编译）返回空数据，不影响其余接口。
@@ -8,7 +11,10 @@
 //! 面板前端每 3 秒轮询 GET /api/metrics，用进度条实时展示。
 
 use crate::json::Json;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 mod statvfs_ffi {
@@ -118,6 +124,100 @@ fn read_loadavg() -> String {
         .unwrap_or_default()
 }
 
+/* ---------------- CPU ---------------- */
+
+/// USER_HZ：/proc/<pid>/stat 里 utime/stime 的单位（Android 与桌面 Linux 均为 100）。
+const USER_HZ: f64 = 100.0;
+
+/// 一次 CPU 采样。差分需要「上一次」，所以放在静态变量里跨请求保存。
+#[derive(Default, Clone)]
+struct CpuSample {
+    at_ms: u64,
+    total: u64,
+    idle: u64,
+    /// 每核 (total, idle)，顺序与 /proc/stat 里 cpu0..cpuN 一致。
+    cores: Vec<(u64, u64)>,
+    /// pid -> 累计 jiffies（utime + stime）
+    procs: BTreeMap<u32, u64>,
+}
+
+static CPU_PREV: Mutex<Option<CpuSample>> = Mutex::new(None);
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 解析 /proc/stat 的一行 `cpu...`，返回 (total, idle)。
+/// total 是所有字段之和，idle 取 idle + iowait（iowait 期间 CPU 实际空闲）。
+fn parse_cpu_fields(rest: &str) -> Option<(u64, u64)> {
+    let values: Vec<u64> = rest
+        .split_whitespace()
+        .filter_map(|value| value.parse::<u64>().ok())
+        .collect();
+    if values.len() < 4 {
+        return None;
+    }
+    let total: u64 = values.iter().sum();
+    let idle = values.get(3).copied().unwrap_or(0) + values.get(4).copied().unwrap_or(0);
+    Some((total, idle))
+}
+
+/// 读 /proc/stat：返回 (全核 total, 全核 idle, [(每核 total, 每核 idle)])。
+fn read_cpu_stat() -> Option<(u64, u64, Vec<(u64, u64)>)> {
+    let text = std::fs::read_to_string("/proc/stat").ok()?;
+    let mut overall: Option<(u64, u64)> = None;
+    let mut cores: Vec<(u64, u64)> = Vec::new();
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("cpu") else {
+            if overall.is_some() {
+                break; // cpu 行连续排在最前面，遇到 ints/ctxt 就可以停
+            }
+            continue;
+        };
+        if rest.starts_with(|c: char| c.is_ascii_digit()) {
+            let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+            if let Some(pair) = parse_cpu_fields(rest) {
+                cores.push(pair);
+            }
+        } else if let Some(pair) = parse_cpu_fields(rest) {
+            overall = Some(pair);
+        }
+    }
+    let (total, idle) = overall?;
+    Some((total, idle, cores))
+}
+
+/// /proc/<pid>/stat 的 utime + stime（jiffies）。comm 可能含空格与括号，
+/// 所以从最后一个 ')' 之后开始数：state 是第 3 字段，utime 第 14、stime 第 15。
+fn process_cpu_jiffies(pid: u32) -> Option<u64> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let close = text.rfind(')')?;
+    let fields: Vec<&str> = text.get(close + 1..)?.split_whitespace().collect();
+    let utime: u64 = fields.get(11)?.parse().ok()?;
+    let stime: u64 = fields.get(12)?.parse().ok()?;
+    Some(utime.saturating_add(stime))
+}
+
+/// 由差分算出百分比，保留一位小数。
+fn ratio_percent(part: u64, whole: u64) -> f64 {
+    if whole == 0 {
+        return 0.0;
+    }
+    (part as f64 * 1000.0 / whole as f64).round() / 10.0
+}
+
+/// 进程 CPU 百分比：占「单核」的比例（多线程可超过 100%，与 top 一致）。
+fn proc_percent(delta_jiffies: u64, delta_ms: u64) -> f64 {
+    if delta_ms == 0 {
+        return 0.0;
+    }
+    let seconds = delta_ms as f64 / 1000.0;
+    ((delta_jiffies as f64 / USER_HZ) / seconds * 1000.0).round() / 10.0
+}
+
 /// 一个存储位置的容量信息。
 fn storage_entry(label: &str, path: &Path) -> Option<Json> {
     let (total, free, available) = statvfs_bytes(path)?;
@@ -161,9 +261,14 @@ pub fn snapshot(root: &Path) -> Json {
         0.0
     };
 
-    // 节点自身与 Java 子进程（run-java）/ 引擎子进程的常驻内存。
+    // 节点自身与 Java 子进程（run-java）/ 引擎子进程的常驻内存与 CPU 累计时间。
     let self_pid = std::process::id();
     let node_rss = process_rss_bytes(self_pid).unwrap_or(0);
+    let at = now_ms();
+    let mut procs_now: BTreeMap<u32, u64> = BTreeMap::new();
+    if let Some(jiffies) = process_cpu_jiffies(self_pid) {
+        procs_now.insert(self_pid, jiffies);
+    }
     let mut java = Vec::new();
     if let Ok(entries) = std::fs::read_dir("/proc") {
         for entry in entries.flatten() {
@@ -179,11 +284,64 @@ pub fn snapshot(root: &Path) -> Json {
             if !is_java_child && !is_engine_child {
                 continue;
             }
+            if let Some(jiffies) = process_cpu_jiffies(pid) {
+                procs_now.insert(pid, jiffies);
+            }
             if let Some(rss) = process_rss_bytes(pid) {
                 java.push((pid, cmdline.trim().to_owned(), rss));
             }
         }
     }
+
+    // ---- CPU：与上一次采样差分 ----
+    let (cpu_total, cpu_idle, cores_now) = read_cpu_stat().unwrap_or((0, 0, Vec::new()));
+    let previous = CPU_PREV.lock().ok().and_then(|guard| guard.clone());
+    let mut cpu_ready = false;
+    let mut cpu_percent = 0.0_f64;
+    let mut per_core: Vec<Json> = Vec::new();
+    let mut proc_percent_map: BTreeMap<u32, f64> = BTreeMap::new();
+    if let Some(prev) = previous.as_ref() {
+        let delta_ms = at.saturating_sub(prev.at_ms);
+        // 间隔太短（<200ms）或计数器回绕时不出数，避免被除零和抖动影响。
+        if delta_ms >= 200 && cpu_total > prev.total {
+            cpu_ready = true;
+            let delta_total = cpu_total - prev.total;
+            let delta_idle = cpu_idle.saturating_sub(prev.idle).min(delta_total);
+            cpu_percent = ratio_percent(delta_total - delta_idle, delta_total);
+            for (index, (total, idle)) in cores_now.iter().enumerate() {
+                let Some((prev_total, prev_idle)) = prev.cores.get(index) else { continue };
+                let core_total = total.saturating_sub(*prev_total);
+                if core_total == 0 {
+                    continue;
+                }
+                let core_idle = idle.saturating_sub(*prev_idle).min(core_total);
+                per_core.push(crate::json! {
+                    "core" => index,
+                    "percent" => ratio_percent(core_total - core_idle, core_total),
+                });
+            }
+            for (pid, jiffies) in procs_now.iter() {
+                // 上一轮还不存在的进程（刚启动）本轮记 0，下一轮才有真实值。
+                let delta = jiffies.saturating_sub(*prev.procs.get(pid).unwrap_or(jiffies));
+                proc_percent_map.insert(*pid, proc_percent(delta, delta_ms));
+            }
+        }
+    }
+    if let Ok(mut guard) = CPU_PREV.lock() {
+        *guard = Some(CpuSample {
+            at_ms: at,
+            total: cpu_total,
+            idle: cpu_idle,
+            cores: cores_now.clone(),
+            procs: procs_now.clone(),
+        });
+    }
+    let node_cpu = proc_percent_map.get(&self_pid).copied().unwrap_or(0.0);
+    let java_cpu: f64 = java
+        .iter()
+        .map(|(pid, _, _)| proc_percent_map.get(pid).copied().unwrap_or(0.0))
+        .sum();
+
     let java_total: u64 = java.iter().map(|(_, _, rss)| rss).sum();
     let java_entries: Vec<Json> = java
         .iter()
@@ -192,6 +350,7 @@ pub fn snapshot(root: &Path) -> Json {
             crate::json! {
                 "pid" => *pid,
                 "rss" => *rss,
+                "cpu" => proc_percent_map.get(pid).copied().unwrap_or(0.0),
                 "cmd" => cmdline.chars().take(120).collect::<String>(),
             }
         })
@@ -239,6 +398,15 @@ pub fn snapshot(root: &Path) -> Json {
             "free" => swap_free,
         },
         "loadavg" => read_loadavg(),
+        "cpu" => crate::json! {
+            // ready=false 表示这是第一次采样（还没有上一轮可做差），前端显示「测量中」。
+            "ready" => cpu_ready,
+            "percent" => cpu_percent,
+            "cores" => cores_now.len(),
+            "node_percent" => node_cpu,
+            "java_percent" => java_cpu,
+            "per_core" => Json::Arr(per_core),
+        },
         "storage" => Json::Arr(storage),
         "process" => crate::json! {
             "node_pid" => self_pid,
