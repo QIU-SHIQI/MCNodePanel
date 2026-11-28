@@ -859,6 +859,97 @@ gh run download --name mc-node-0.2.3-apk --dir .\output
 - Installer 子 JVM 的 TLS 失败仍未根治（无法本地复现）；0.5.3 的策略是
   「让 Installer 尽量离线」，server.jar 与 libraries 都由下载桥负责。
 
+## 六·十五、0.5.4：手动备份与回档
+
+需求是「服务器出问题可以手动回档」。核心不是打包，而是**打包时数据必须是一致的**。
+
+### 为什么不能直接 zip
+
+Minecraft 运行时一直在写 `world/region/*.mca`，边跑边打包只会拿到半截 region ——
+这种备份恢复回去，地图会出现区块错位、玩家掉出世界。所以：
+
+- 实例在运行时，先走 `manager.stop()`：它通过 stdin 发 `stop` 指令，**同步等到进程真正
+  退出**（服务端会在退出流程里存盘），最长等 25 秒，超时才 kill；
+- 备份完成后按备份前的状态自动把实例拉起来（可在面板取消）。
+
+### 存储与自描述
+
+备份是实例目录下 `backups/<id>.zip`，标准 ZIP，可以直接下载到电脑。
+
+包内第一个条目是 `mcnode-backup.json`：
+
+```json
+{"format":1,"id":"b1795873705123-full","name":"装 mod 前","note":"","created_at":1795873705,
+ "mode":"full","engine":"fabric","game_version":"26.3","files":214,"dirs":18,"raw_bytes":89765432}
+```
+
+好处是 zip 拷到任何地方都还能自证来历，不依赖 App 的索引文件。
+
+### 备份范围
+
+| 模式 | 内容 |
+|---|---|
+| `full` | 世界 + 配置 + 模组 |
+| `world` | 只世界目录（体积小，最常用） |
+
+- 世界目录：读 `server.properties` 的 `level-name`（默认 `world`），自动带上
+  `<level>_nether` / `<level>_the_end`，再兜底 `horizon-world` 等候选；
+- 配置：`server.properties`、`eula.txt`、`ops.json`、`whitelist.json`、
+  `banned-*.json`、`server-icon.png`、`mcnode.conf`、`pumpkin.toml`、
+  `launcher.properties`、`config/`、`defaultconfigs/`；
+- 模组：`mods/`、`horizon-mods/`、`horizon-mods.txt`、`plugins/`；
+- 永远跳过：`backups/`、`logs/`、`libraries/`、`versions/`、`cache/`、`jre/`、
+  `crash-reports/`、`session.lock`、`*.log`、符号链接。
+
+### 回档的三层保护
+
+1. **先保险备份**：回档前自动把当前存档再备份一份（列表里显示「回档前自动备份」），
+   回错了还能再回档回去。保险备份失败 → **直接中止回档**，存档保持原样。
+2. **先校验后动手**：整个包先过一遍条目检查（越界路径、保留项），确认没问题才删旧数据，
+   避免删到一半才发现包坏了。
+3. **只覆盖备份里出现的顶层条目**：`node.json`、`backups/`、`logs/` 等保留项一律不碰，
+   面板端口、实例元数据不会因为回档被改回旧值。
+
+解包路径两道校验：条目名先过 `zip::safe_name`（拒绝绝对路径与 `..`），落盘前
+再逐段拼一次（`join_checked`），堵住 zip-slip。
+
+### 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/instances/:id/backups` | 列表 + 总占用 + 当前任务 |
+| POST | `/api/instances/:id/backups` | 创建（`mode` / `name` / `note` / `keep_running`） |
+| GET | `/api/instances/:id/backups/status` | 异步任务进度与日志 |
+| POST | `/api/instances/:id/backups/:bid/restore` | 回档（`safety_backup` / `keep_running`） |
+| DELETE | `/api/instances/:id/backups/:bid` | 删除 |
+| GET | `/api/instances/:id/backups/:bid/download` | 下载 ZIP |
+
+备份与回档都在后台线程执行（每个实例同时只允许一个），面板 1.2 秒轮询进度，
+不阻塞其它接口。
+
+### 首页资源监测（替代原「引擎」统计卡）
+
+原来首页三格统计卡里的「引擎 Horizon 26.3 (Rust)」占着首屏却没有信息量——引擎类型在
+实例卡片和「设置」里都能看到，而手机内存/存储才是真正决定「服务器能不能跑起来」的东西。
+
+因此删掉该统计卡，首屏改由「资源监测」承担，**每 3 秒自动刷新**：
+
+```
+运行内存（RAM）        4.1 GB / 7.3 GB（55.6%）
+存储空间（节点数据目录） 56.5 GB / 108.5 GB，剩 51.8 GB（52.1%）
+节点进程 5.1 MB · Java/服务端进程 734.8 MB（1 个）
+```
+
+- RAM/存储进度条正常为品牌色，RAM 超 85%、存储超 90% 转警示色；
+- 进程内存是实时读 `/proc/<pid>/status` 的 VmRSS，Java 子进程按 `run-java` 命令行识别；
+- 连续 3 次取不到数据才隐藏卡片，避免一次网络抖动就整块消失。
+
+### 边界
+- 备份是「全量快照」，没有增量；手机存储紧张时建议用 `world` 模式并及时删旧备份。
+- 单文件 > 512 MB / 整包 > 3.5 GB 会直接拒绝（ZIP 32 位与手机内存限制）。
+- 未上真机：停服等待、自动重启、回档一致性都需要手机实测。
+- 版本 `0.5.4` / `versionCode 26`。
+
 ## 九、许可证
 
 `mc-node`、`android-app`、构建脚本为 MIT；Pumpkin 按其仓库许可证。本项目非官方，与 Mojang / Microsoft 无关。

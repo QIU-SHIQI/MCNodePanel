@@ -1682,3 +1682,87 @@ button:disabled {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---- 0.5.4 手动备份与回档 ---- */
+/* 让表单里的 label 直接参与 .form-group 的网格，避免多套一层把列宽压扁 */
+.backup-form {
+  display: contents;
+}
+
+.backup-progress {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-soft);
+}
+
+.backup-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+
+.backup-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.backup-name {
+  font-size: 14px;
+  word-break: break-all;
+}
+
+.backup-badge {
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.backup-badge.mode-full {
+  border-color: var(--ok-line);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.backup-badge.mode-world {
+  background: var(--muted-soft);
+  color: var(--brand);
+}
+
+.backup-time {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.backup-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.backup-note {
+  font-size: 12px;
+  line-height: 1.6;
+  opacity: 0.78;
+}
+
+.backup-broken {
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}

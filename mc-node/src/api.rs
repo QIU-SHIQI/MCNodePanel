@@ -783,6 +783,125 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
         // ---- 0.4.1：文件管理 · 压缩 / 解压 / 下载 / 压缩包预览 ----
         // 对齐 MCSManager / Pterodactyl：整套流程都能在浏览器面板里完成，
         // 压缩包用纯 Rust ZIP/DEFLATE 在节点侧生成或解开，不依赖外部命令与联网。
+        /* ---------------- 0.5.4 手动备份与回档 ---------------- */
+
+        ["api", "instances", id, "backups"] if request.method == "GET" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            if !state.instances.contains_key(*id) {
+                return Response::error(404, "实例不存在");
+            }
+            let dir = state.instance_dir(id);
+            let mut listing = crate::backup::list(&dir);
+            // 顺手带上当前任务，前端一次请求就能渲染进度。
+            if let Some(job) = crate::backup::job_status(id) {
+                listing.set("job", job);
+            }
+            Response::json(200, &listing)
+        }
+
+        ["api", "instances", id, "backups"] if request.method == "POST" => {
+            let body = match json::parse(&request.body) {
+                Ok(value) => value,
+                Err(error) => return Response::error(400, &format!("请求格式错误: {error}")),
+            };
+            {
+                let state = match lock_state(shared) {
+                    Ok(state) => state,
+                    Err(response) => return response,
+                };
+                if !state.instances.contains_key(*id) {
+                    return Response::error(404, "实例不存在");
+                }
+            }
+            let mode = field(&body, "mode").unwrap_or_else(|| "full".to_owned());
+            let name = field(&body, "name").unwrap_or_default();
+            let note = field(&body, "note").unwrap_or_default();
+            let keep_running = body
+                .get("keep_running")
+                .and_then(Json::as_bool)
+                .unwrap_or(true);
+            match crate::backup::start_backup(
+                Arc::clone(shared),
+                (*id).to_owned(),
+                mode,
+                name,
+                note,
+                keep_running,
+            ) {
+                Ok(job) => Response::json(200, &crate::json! { "ok" => true, "job" => job }),
+                Err(error) => Response::error(400, &error),
+            }
+        }
+
+        ["api", "instances", id, "backups", "status"] if request.method == "GET" => {
+            let job = crate::backup::job_status(id).unwrap_or(Json::Null);
+            Response::json(200, &crate::json! { "ok" => true, "job" => job })
+        }
+
+        ["api", "instances", id, "backups", bid, "restore"] if request.method == "POST" => {
+            let body = json::parse(&request.body).unwrap_or(Json::Null);
+            {
+                let state = match lock_state(shared) {
+                    Ok(state) => state,
+                    Err(response) => return response,
+                };
+                if !state.instances.contains_key(*id) {
+                    return Response::error(404, "实例不存在");
+                }
+            }
+            let safety = body
+                .get("safety_backup")
+                .and_then(Json::as_bool)
+                .unwrap_or(true);
+            let keep_running = body
+                .get("keep_running")
+                .and_then(Json::as_bool)
+                .unwrap_or(true);
+            match crate::backup::start_restore(
+                Arc::clone(shared),
+                (*id).to_owned(),
+                (*bid).to_owned(),
+                safety,
+                keep_running,
+            ) {
+                Ok(job) => Response::json(200, &crate::json! { "ok" => true, "job" => job }),
+                Err(error) => Response::error(400, &error),
+            }
+        }
+
+        ["api", "instances", id, "backups", bid] if request.method == "DELETE" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            if !state.instances.contains_key(*id) {
+                return Response::error(404, "实例不存在");
+            }
+            let dir = state.instance_dir(id);
+            match crate::backup::remove(&dir, bid) {
+                Ok(()) => Response::json(200, &crate::json! { "ok" => true }),
+                Err(error) => Response::error(400, &error),
+            }
+        }
+
+        ["api", "instances", id, "backups", bid, "download"] if request.method == "GET" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            if !state.instances.contains_key(*id) {
+                return Response::error(404, "实例不存在");
+            }
+            let dir = state.instance_dir(id);
+            match crate::backup::path_for(&dir, bid) {
+                Ok((path, filename)) => Response::file(200, "application/zip", path, &filename),
+                Err(error) => Response::error(400, &error),
+            }
+        }
+
         ["api", "instances", id, "download"] if request.method == "GET" => {
             let relative = request.param("path").unwrap_or_default();
             let state = match lock_state(shared) {

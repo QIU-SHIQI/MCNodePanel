@@ -184,7 +184,6 @@
     stats.innerHTML = '';
     stats.appendChild(statCard('实例总数', state.status.total || 0));
     stats.appendChild(statCard('运行中', state.status.running || 0));
-    stats.appendChild(statCard('引擎', state.status.engine || 'Pumpkin'));
 
     var items = state.status.instances || [];
     var list = $('instances');
@@ -258,6 +257,7 @@
     var manage = [
       ['文件', 'primary', function () { openFiles(item); }],
       ['设置', 'primary', function () { openSettings(item); }],
+      ['备份', 'primary', function () { openBackups(item); }],
       ['配置同步', 'ghost', function () { openSync(item); }],
       ['白名单', 'ghost', function () { openWhitelist(item); }],
       ['Mods', 'ghost', function () { openMods(item); }]
@@ -355,10 +355,9 @@
 
     var proc = data.process || {};
     var javaCount = (proc.java || []).length;
-    var load = data.loadavg ? '，负载 ' + data.loadavg : '';
     $('metrics-proc').textContent = '节点进程 ' + fmtBytes(proc.node_rss)
       + ' · Java/服务端进程 ' + fmtBytes(proc.java_total_rss)
-      + '（' + javaCount + ' 个）' + load;
+      + '（' + javaCount + ' 个）';
   }
 
   /* ---------------- 0.5.3：创建实例的存放路径 ---------------- */
@@ -2560,6 +2559,295 @@
     return '/api/instances/' + encodeURIComponent(modsState.id);
   }
 
+  /* ---------------- 0.5.4：手动备份与回档 ---------------- */
+
+  var backupsState = { id: '', name: '', timer: null, polling: false };
+
+  function backupsRoot() {
+    return '/api/instances/' + encodeURIComponent(backupsState.id) + '/backups';
+  }
+
+  function backupModeLabel(mode) {
+    if (mode === 'world') {
+      return '仅世界';
+    }
+    if (mode === 'full') {
+      return '完整';
+    }
+    return '未知';
+  }
+
+  function formatBackupTime(seconds) {
+    if (!seconds) {
+      return '未知时间';
+    }
+    try {
+      return new Date(seconds * 1000).toLocaleString();
+    } catch (error) {
+      return '未知时间';
+    }
+  }
+
+  function openBackups(item) {
+    backupsState.id = item.id;
+    backupsState.name = item.name || item.id;
+    $('backups-title').textContent = '备份与回档 · ' + backupsState.name;
+    $('backups-crumb').textContent = '加载中';
+    $('backup-name').value = '';
+    $('backup-note-input').value = '';
+    $('backup-keep-running').checked = true;
+    $('backup-log').textContent = '';
+    $('backup-step').textContent = '准备中';
+    $('backup-percent').textContent = '0%';
+    $('backup-progress-bar').style.width = '0%';
+    hide($('backup-progress-box'));
+    show($('backups'));
+    loadBackups().catch(function (error) {
+      toast('读取备份列表失败：' + error.message, true);
+    });
+  }
+
+  function closeBackups() {
+    stopBackupPolling();
+    hide($('backups'));
+  }
+
+  async function loadBackups() {
+    var data = await api('GET', backupsRoot());
+    renderBackups(data);
+    if (data && data.job && data.job.state === 'running') {
+      startBackupPolling();
+    }
+    return data;
+  }
+
+  function renderBackups(data) {
+    data = data || {};
+    var items = data.items || [];
+    $('backups-crumb').textContent = items.length + ' 份 · 共 ' + fmtBytes(data.total_size || 0);
+    $('backups-count').textContent = items.length
+      ? items.length + ' 份，共 ' + fmtBytes(data.total_size || 0)
+      : '还没有备份';
+    $('backups-note').textContent = '备份存放在实例目录的 backups/ 里，是标准 ZIP，可以点「下载」存到电脑上。'
+      + '\n回档会覆盖当前世界：系统会先把当前存档自动备份一份（列表里显示为「回档前自动备份」），'
+      + '所以回错了还能再回档回来。运行中的服务器会先停服（触发存盘）再操作，完成后自动重启。';
+
+    var box = $('backups-list');
+    box.innerHTML = '';
+    if (!items.length) {
+      var empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = '还没有备份。点右上角「立即备份」生成第一份；建议在装 Mod、改配置、升级版本之前各做一次。';
+      box.appendChild(empty);
+      return;
+    }
+    items.forEach(function (entry) {
+      box.appendChild(backupItem(entry));
+    });
+  }
+
+  function backupItem(entry) {
+    var card = document.createElement('div');
+    card.className = 'backup-item';
+
+    var head = document.createElement('div');
+    head.className = 'backup-line';
+    var name = document.createElement('strong');
+    name.className = 'backup-name';
+    name.textContent = entry.name || entry.id;
+    head.appendChild(name);
+    var badge = document.createElement('span');
+    badge.className = 'backup-badge mode-' + (entry.mode || 'unknown');
+    badge.textContent = backupModeLabel(entry.mode);
+    head.appendChild(badge);
+    var time = document.createElement('span');
+    time.className = 'backup-time';
+    time.textContent = formatBackupTime(entry.created_at);
+    head.appendChild(time);
+    card.appendChild(head);
+
+    var meta = document.createElement('div');
+    meta.className = 'backup-meta';
+    var parts = [fmtBytes(entry.size || 0)];
+    if (entry.raw_bytes) {
+      parts.push('原始 ' + fmtBytes(entry.raw_bytes));
+    }
+    if (entry.files) {
+      parts.push(entry.files + ' 个文件');
+    }
+    if (entry.game_version) {
+      parts.push('MC ' + entry.game_version);
+    }
+    meta.textContent = parts.join(' · ');
+    card.appendChild(meta);
+
+    if (entry.note) {
+      var note = document.createElement('div');
+      note.className = 'backup-note';
+      note.textContent = entry.note;
+      card.appendChild(note);
+    }
+    if (entry.broken) {
+      var broken = document.createElement('div');
+      broken.className = 'backup-broken';
+      broken.textContent = '无法读取元数据：' + entry.broken;
+      card.appendChild(broken);
+    }
+
+    var actions = document.createElement('div');
+    actions.className = 'backup-actions';
+    if (!entry.broken) {
+      actionButton(actions, '回档到此', 'primary', function () {
+        restoreBackup(entry);
+      });
+    }
+    actionButton(actions, '下载', 'ghost', function () {
+      downloadBackup(entry);
+    });
+    actionButton(actions, '删除', 'danger', function () {
+      removeBackup(entry);
+    });
+    card.appendChild(actions);
+    return card;
+  }
+
+  async function createBackup() {
+    var button = $('backups-create');
+    if (button.disabled) {
+      return;
+    }
+    button.disabled = true;
+    try {
+      await api('POST', backupsRoot(), {
+        name: $('backup-name').value,
+        mode: $('backup-mode').value,
+        note: $('backup-note-input').value,
+        keep_running: $('backup-keep-running').checked
+      });
+      $('backup-log').textContent = '';
+      $('backup-step').textContent = '准备中';
+      $('backup-percent').textContent = '0%';
+      $('backup-progress-bar').style.width = '0%';
+      show($('backup-progress-box'));
+      startBackupPolling();
+    } catch (error) {
+      toast('创建备份失败：' + error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function restoreBackup(entry) {
+    var ok = await confirmBox(
+      '回档到「' + (entry.name || entry.id) + '」？',
+      '当前世界会被这份备份覆盖。系统会先自动备份一次当前存档（回错了还能回来），'
+        + '运行中的服务器会先停服、完成后再启动。',
+      true
+    );
+    if (!ok) {
+      return;
+    }
+    try {
+      await api('POST', backupsRoot() + '/' + encodeURIComponent(entry.id) + '/restore', {
+        safety_backup: true,
+        keep_running: $('backup-keep-running').checked
+      });
+      $('backup-log').textContent = '';
+      show($('backup-progress-box'));
+      startBackupPolling();
+    } catch (error) {
+      toast('回档失败：' + error.message, true);
+    }
+  }
+
+  async function removeBackup(entry) {
+    var ok = await confirmBox(
+      '删除备份',
+      '删除「' + (entry.name || entry.id) + '」？如果这是唯一一份，删掉就找不回来了。',
+      true
+    );
+    if (!ok) {
+      return;
+    }
+    try {
+      await api('DELETE', backupsRoot() + '/' + encodeURIComponent(entry.id));
+      toast('已删除备份');
+      await loadBackups();
+    } catch (error) {
+      toast('删除失败：' + error.message, true);
+    }
+  }
+
+  function downloadBackup(entry) {
+    var link = document.createElement('a');
+    link.href = backupsRoot() + '/' + encodeURIComponent(entry.id) + '/download';
+    link.download = entry.id + '.zip';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
+
+  function startBackupPolling() {
+    if (backupsState.timer) {
+      return;
+    }
+    show($('backup-progress-box'));
+    backupsState.timer = setInterval(function () {
+      pollBackup();
+    }, 1200);
+    pollBackup();
+  }
+
+  function stopBackupPolling() {
+    if (backupsState.timer) {
+      clearInterval(backupsState.timer);
+      backupsState.timer = null;
+    }
+    backupsState.polling = false;
+  }
+
+  async function pollBackup() {
+    if (backupsState.polling || !backupsState.id) {
+      return;
+    }
+    backupsState.polling = true;
+    try {
+      var data = await api('GET', backupsRoot() + '/status');
+      var job = data.job;
+      if (!job) {
+        stopBackupPolling();
+        return;
+      }
+      renderBackupJob(job);
+      if (job.state !== 'running') {
+        stopBackupPolling();
+        if (job.state === 'error') {
+          toast((job.kind === 'restore' ? '回档' : '备份') + '失败：' + job.error, true);
+        } else {
+          toast(job.kind === 'restore' ? '回档完成' : '备份完成');
+        }
+        await loadBackups();
+        if (job.kind === 'restore') {
+          loadStatus();
+        }
+      }
+    } catch (error) {
+      // 轮询遇到网络抖动就静默重试，避免刷屏。
+    } finally {
+      backupsState.polling = false;
+    }
+  }
+
+  function renderBackupJob(job) {
+    var percent = Math.max(0, Math.min(100, job.progress || 0));
+    $('backup-step').textContent = job.step || '处理中';
+    $('backup-percent').textContent = percent + '%';
+    $('backup-progress-bar').style.width = percent + '%';
+    var log = $('backup-log');
+    log.textContent = (job.logs || []).join('\n');
+    log.scrollTop = log.scrollHeight;
+  }
+
   function openMods(item) {
     modsState.id = item.id;
     modsState.name = item.name || item.id;
@@ -3278,6 +3566,14 @@
       hide($('mods'));
     };
     $('mods-refresh').onclick = loadMods;
+    // 0.5.4：备份与回档抽屉
+    $('backups-close').onclick = closeBackups;
+    $('backups-refresh').onclick = function () {
+      loadBackups().catch(function (error) {
+        toast(error.message, true);
+      });
+    };
+    $('backups-create').onclick = createBackup;
     $('mods-upload').onclick = function () {
       var input = $('mods-input');
       input.value = '';

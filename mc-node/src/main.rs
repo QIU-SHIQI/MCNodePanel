@@ -2,6 +2,7 @@
 //! 单进程、零外部依赖、无异步运行时，可用 rustc 直接交叉编译到 Android。
 
 mod api;
+mod backup;
 mod compat;
 mod config;
 mod config_sync;
@@ -33,7 +34,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const VERSION: &str = "0.5.3";
+pub const VERSION: &str = "0.5.4";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
