@@ -565,7 +565,7 @@
         <label>隧道 ID
           <input id="tunnel-id" type="text" inputmode="numeric" autocomplete="off" placeholder="例如 123456，多个用英文逗号分隔">
         </label>
-        <label class="check"><input id="tunnel-autostart" type="checkbox"> 随节点自动启动</label>
+        <label class="check"><input id="tunnel-autostart" type="checkbox" checked> 启动 App 时自动连接（推荐）</label>
         <label class="check"><input id="tunnel-clear" type="checkbox"> 清空已保存的访问密钥</label>
         <div class="form-wide tunnel-actions">
           <button id="tunnel-save" class="primary" type="button">保存配置</button>
@@ -575,8 +575,8 @@
       <fieldset class="form-group">
         <legend>账号与我的隧道</legend>
         <div class="form-wide tunnel-remote-bar">
-          <button id="tunnel-load" class="ghost" type="button">读取账号与隧道</button>
-          <span id="tunnel-remote-hint" class="muted">保存访问密钥后点这里</span>
+          <button id="tunnel-load" class="ghost" type="button">刷新账号与隧道</button>
+          <span id="tunnel-remote-hint" class="muted">存过访问密钥后会自动登录，无需重填</span>
         </div>
         <div id="tunnel-remote-list" class="form-wide tunnel-remote-list"></div>
       </fieldset>

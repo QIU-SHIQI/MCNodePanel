@@ -3059,6 +3059,11 @@
       $('tunnel-clear').checked = false;
       toast(data.configured ? '穿透配置已保存' : '已保存，但还缺凭据');
       loadTunnel();
+      // 0.5.10：存好密钥就等于「登录」过，这里直接把账号与隧道读出来，
+      // 之后每次打开抽屉都会自动带上已保存的密钥（自动登录）。
+      if (data.configured || (data.has_token && data.tunnel)) {
+        loadRemote();
+      }
     } catch (error) {
       toast(error.message, true);
     }

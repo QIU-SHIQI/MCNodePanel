@@ -224,10 +224,12 @@ pub fn start(
     if busy_for(&dir) {
         return Err("该实例已有进行中的搭建任务，请等待完成".to_owned());
     }
-    if !fabric::jre_ready(&root, java_version) {
-        return Err(format!(
-            "Java {java_version} 运行时未就绪，请先在面板「运行时」确认 JRE 已解压"
-        ));
+    let ready = fabric::jre_available_versions(&root);
+    if ready.is_empty() {
+        return Err(
+            "随包 Java 运行时（17 / 21 / 25）都还没解压完成，请先在面板「运行时」确认 JRE 已就绪"
+                .to_owned(),
+        );
     }
     let native_lib_dir = std::env::var("MC_NODE_NATIVE_LIB_DIR")
         .map(PathBuf::from)
@@ -349,6 +351,22 @@ fn run_setup(
     push(task, format!("已准备安装器 {size} B（installer={has_installer}, launcher={has_launcher}）"));
     push(task, format!("安装器无人值守入口：{installer_main}"));
     let mut main_class = fabric::OFFLINE_MAIN_CLASS.to_owned();
+
+    // ---- 1.5 Java 运行时自检（0.5.10）----
+    // 旧版本（1.21.8 及以下）走 JRE 17 / 21，26.x 走 JRE 25。真机上出现过
+    // 「26.3 能搭、1.21.x 搭不了」：同一个 installer、同一份依赖，唯一变量就是
+    // JRE。所以这里先用 installer 的 CLI 主类当探针，把每个随包 JRE 真跑一遍，
+    // 只采用「JVM 能起来」的那个，并把每个版本的结果写进日志。
+    step(task, 12, "Java 运行时自检");
+    let java_version = pick_java_version(
+        task,
+        dir,
+        root,
+        native_lib_dir,
+        java_version,
+        &installer_jar,
+        xmx_mb,
+    )?;
 
     // ---- 2. 拉取 Fabric 依赖库清单并预下载（0.5.3：profile/json 端点）----
     // 0.5.2 用的 /server/json 已被 Fabric 下线（全版本 404）；
@@ -474,10 +492,12 @@ fn run_setup(
                 push(task, "Installer 未生成 launcher，改用同包内的 FabricServerLauncher".to_owned());
             } else {
                 return Err(
-                    "Installer 未能生成 fabric-server-launch.jar。\n\
-                     可能原因：手机网络无法访问 Mojang / Fabric Maven，或该版本组合不存在。\n\
-                     你仍可用「文件」页的「上传服务器目录」，把电脑上装好的完整服务端传进来。"
-                        .to_owned(),
+                    format!(
+                        "Installer 未能生成 fabric-server-launch.jar（本次使用的 Java {java_version}）。\n\
+                         可能原因：手机网络无法访问 Mojang / Fabric Maven，该版本组合在 Fabric 侧不存在，\n\
+                         或该 JRE 与 Minecraft {game} 不兼容（可换 Loader 版本或换个游戏版本再试）。\n\
+                         你仍可用「文件」页的「上传服务器目录」，把电脑上装好的完整服务端传进来。"
+                    )
                 );
             }
         }
@@ -880,4 +900,176 @@ fn collect_child(task: &Arc<Mutex<Task>>, mut child: Child, timeout: Duration) -
 /// 让 setup 模块能被 api.rs 直接查询桥状态。
 pub fn network_status() -> Json {
     net::probe()
+}
+
+// ===== 0.5.10：Java 运行时自检与自动选择 =====
+
+/// 采集子进程输出（不进搭建日志），返回 (退出码, 全部行)。
+fn collect_child_quiet(mut child: Child, timeout: Duration) -> (i32, Vec<String>) {
+    let sink = Arc::new(Mutex::new(Vec::<String>::new()));
+    let mut handles = Vec::new();
+    macro_rules! drain {
+        ($stream:expr) => {
+            if let Some(stream) = $stream {
+                let sink = Arc::clone(&sink);
+                handles.push(std::thread::spawn(move || {
+                    for line in BufReader::new(stream).lines().flatten() {
+                        if let Ok(mut guard) = sink.lock() {
+                            if guard.len() < 400 {
+                                guard.push(line);
+                            }
+                        }
+                    }
+                }));
+            }
+        };
+    }
+    drain!(child.stdout.take());
+    drain!(child.stderr.take());
+    let deadline = Instant::now() + timeout;
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code().unwrap_or(-1),
+            Ok(None) => {
+                if Instant::now() > deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break -1;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Err(_) => break -1,
+        }
+    };
+    for handle in handles {
+        let _ = handle.join();
+    }
+    let lines = sink.lock().map(|guard| guard.clone()).unwrap_or_default();
+    (code, lines)
+}
+
+/// 用一个真实 JVM 启动来验证某个随包 Java 运行时是否可用。
+///
+/// 探针就是随包 installer 的 CLI 主类：不带参数时它只打印一行
+/// `Loading Fabric Installer: 1.1.2` 然后退出 0，不联网、不写实例目录，
+/// 却完整走过 dlopen libjvm.so → JNI_CreateJavaVM → 主类调用这条链路，
+/// 正是真机上会挂的那一段。成功时返回真实 java.version。
+fn probe_java(
+    dir: &Path,
+    root: &Path,
+    native_lib_dir: &Path,
+    java_version: u32,
+    installer_jar: &Path,
+    xmx_mb: u32,
+) -> Result<String, String> {
+    if !fabric::jre_ready(root, java_version) {
+        return Err("JRE 未解压完成".to_owned());
+    }
+    if !installer_jar.is_file() {
+        return Err("探针 jar（fabric-installer.jar）缺失".to_owned());
+    }
+    let plan = jvm::LaunchPlan {
+        jre_dir: fabric::jre_dir(root, java_version),
+        work_dir: dir.to_path_buf(),
+        jar: installer_jar.to_path_buf(),
+        game_jar: None,
+        class_path: installer_jar.display().to_string(),
+        main_class: INSTALLER_CLI_MAIN.to_owned(),
+        main_args: Vec::new(),
+        native_lib_dir: native_lib_dir.to_path_buf(),
+        xmx_mb: xmx_mb.clamp(512, 1024),
+        extra_options: Vec::new(),
+        compat_dir: fabric::compat_dir(root),
+        cacerts: fabric::jre_dir(root, java_version).join("lib/security/cacerts"),
+    };
+    let child = jvm::spawn_child(&plan, None)?;
+    let (code, lines) = collect_child_quiet(child, Duration::from_secs(150));
+    let joined = lines.join("\n");
+    let version = lines
+        .iter()
+        .find_map(|line| line.split("java.version=").nth(1))
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if code == 0 && joined.contains("JVM 已创建") && joined.contains("Loading Fabric Installer") {
+        return Ok(version.unwrap_or_else(|| format!("Java {java_version}")));
+    }
+    let mut picked: Vec<String> = lines
+        .iter()
+        .filter(|line| {
+            line.contains("失败")
+                || line.contains("dlopen")
+                || line.contains("JNI")
+                || line.contains("Exception")
+                || line.contains("Error")
+                || line.contains("error")
+                || line.contains("Unsupported")
+                || line.contains("not supported")
+        })
+        .cloned()
+        .collect();
+    picked.dedup();
+    if picked.len() > 5 {
+        picked.truncate(5);
+    }
+    let detail = if picked.is_empty() {
+        "没有任何输出（JVM 可能被系统直接杀掉）".to_owned()
+    } else {
+        picked.join("；")
+    };
+    if code == -1 {
+        return Err(format!("超时 150 秒未完成；{detail}"));
+    }
+    Err(format!("退出码 {code}；{detail}"))
+}
+
+/// 在随包 JRE 里挑一个「真能起来」的：首选 → 25 → 21 → 17。
+/// 首选优先，保证 26.3 这类版本仍用官方要求的 25；首选起不来才降级。
+fn pick_java_version(
+    task: &Arc<Mutex<Task>>,
+    dir: &Path,
+    root: &Path,
+    native_lib_dir: &Path,
+    preferred: u32,
+    installer_jar: &Path,
+    xmx_mb: u32,
+) -> Result<u32, String> {
+    let mut order: Vec<u32> = Vec::new();
+    for version in [preferred, fabric::DEFAULT_JAVA_VERSION, 21, 17] {
+        if !order.contains(&version) {
+            order.push(version);
+        }
+    }
+    let mut failures: Vec<String> = Vec::new();
+    for version in order {
+        if !fabric::jre_ready(root, version) {
+            push(task, format!("Java {version}：未解压完成，跳过"));
+            failures.push(format!("Java {version} 未解压"));
+            continue;
+        }
+        push(task, format!("Java {version} 自检中（首次启动 JVM 约 3~10 秒）…"));
+        match probe_java(dir, root, native_lib_dir, version, installer_jar, xmx_mb) {
+            Ok(text) => {
+                if version != preferred {
+                    push(
+                        task,
+                        format!(
+                            "注意：Minecraft 该版本官方推荐 Java {preferred}，但本机自检没通过，改用 Java {version}（可能导致启动告警）。"
+                        ),
+                    );
+                }
+                push(task, format!("Java {version} 自检通过：java.version={text}"));
+                return Ok(version);
+            }
+            Err(error) => {
+                push(task, format!("Java {version} 自检失败：{error}"));
+                failures.push(format!("Java {version}：{error}"));
+            }
+        }
+    }
+    Err(format!(
+        "这台手机上一个可用的 Java 运行时都没有（{}）。\n\
+         说明随包 JRE 解压不完整或被系统限制执行，请卸载重装 App 后再试；\n\
+         也可在面板「运行时」查看各版本是否 ready。",
+        failures.join("；")
+    ))
 }

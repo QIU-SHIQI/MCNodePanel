@@ -296,7 +296,12 @@ pub const BUNDLED_JAVA_VERSIONS: [u32; 3] = [17, 21, 25];
 /// 默认 Java 版本（旧版 node.json 无 java_version 时按此处理）。
 pub const DEFAULT_JAVA_VERSION: u32 = 25;
 
-/// 按游戏版本推导 Java 版本：1.16 及以下用 17，1.17~1.21 用 21，26.x（及 1.21.9+）用 25。
+/// 按游戏版本推导 Java 版本（对齐 Mojang 版本 json 里的 `javaVersion.majorVersion`）：
+/// - 1.17 ~ 1.20.4：官方 17（1.17 官方是 16，随包里最接近的是 17）；
+/// - 1.20.5 ~ 1.21.11：官方 21；
+/// - 26.x：官方 25。
+/// 1.16.5 及以下官方要 Java 8，本工程不随包 8，只能用 17（部分版本可能跑不起来）。
+/// 真正的兜底在 `setup::pick_java_version`：这里给的只是「首选」，跑不起来会自动换。
 pub fn java_version_for_game(game_version: &str) -> u32 {
     let mut parts = game_version
         .trim()
@@ -309,12 +314,15 @@ pub fn java_version_for_game(game_version: &str) -> u32 {
         return 25;
     }
     if major == 1 {
-        if minor < 17 {
+        if minor < 20 {
+            // 1.17 及以下按 17 走；1.18 / 1.19 官方也是 17。
             return 17;
         }
-        if minor > 21 || (minor == 21 && patch >= 9) {
-            return 25;
+        if minor == 20 {
+            // 1.20.5 起官方把服务端抬到 Java 21。
+            return if patch >= 5 { 21 } else { 17 };
         }
+        // 1.21.x：官方要求 21；1.21.9 起官方仍是 21，26.x 才跳到 25。
         return 21;
     }
     DEFAULT_JAVA_VERSION

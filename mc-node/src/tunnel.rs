@@ -87,10 +87,12 @@ pub fn load(root: &Path) -> Settings {
             .and_then(Json::as_str)
             .unwrap_or_default()
             .to_owned(),
+        // 0.5.10：缺省即「随 App 启动」。旧配置没写这个字段时也要能自启，
+        // 只有用户在面板里显式取消勾选才会写 false。
         autostart: value
             .get("autostart")
             .and_then(Json::as_bool)
-            .unwrap_or(false),
+            .unwrap_or(true),
     }
 }
 
@@ -140,6 +142,9 @@ pub fn save(
     }
     if let Some(value) = autostart {
         settings.autostart = value;
+    } else if settings.ready() {
+        // 没显式传值时，只要凭据齐了就默认跟着 App 一起起。
+        settings.autostart = true;
     }
     let body = crate::json! {
         "token" => settings.token.clone(),
@@ -417,15 +422,39 @@ pub fn stop() -> Result<String, String> {
 }
 
 /// 节点启动时按配置自动拉起；失败只写 stderr，不阻断面板。
+///
+/// 0.5.10：手机刚开机时常常还没拿到网络，一次失败就再也不起会很坑。
+/// 所以放到后台线程里重试（首次立即试，之后每 12 秒一次，共 6 次），
+/// 一旦成功就退出重试。
 pub fn autostart(root: &Path) {
     let settings = load(root);
     if !settings.autostart || !settings.ready() {
         return;
     }
-    match start(root) {
-        Ok(note) => eprintln!("[mc-node] 内网穿透自动启动：{note}"),
-        Err(error) => eprintln!("[mc-node] 内网穿透自动启动失败：{error}"),
-    }
+    let root = root.to_path_buf();
+    std::thread::spawn(move || {
+        for attempt in 1..=6 {
+            match start(&root) {
+                Ok(note) => {
+                    eprintln!("[mc-node] 内网穿透自动启动成功（第 {attempt} 次）：{note}");
+                    return;
+                }
+                Err(error) => {
+                    eprintln!("[mc-node] 内网穿透自动启动失败（第 {attempt}/6 次）：{error}");
+                    if let Ok(guard) = BUFFER.lock() {
+                        if let Some(buffer) = guard.as_ref() {
+                            if let Ok(mut shared) = buffer.lock() {
+                                shared.push(format!("自动启动失败（第 {attempt}/6 次）：{error}"));
+                            }
+                        }
+                    }
+                }
+            }
+            if attempt < 6 {
+                std::thread::sleep(std::time::Duration::from_secs(12));
+            }
+        }
+    });
 }
 
 /* ---------------- 查询 ---------------- */
