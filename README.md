@@ -26,7 +26,7 @@ APK 不含任何 Mojang 代码与资源，需要你自己合法准备 26.3 游�
 | 文件 | `mc-node-0.5.7.apk` |
 | 版本 | 0.5.7（versionCode 29） |
 | 大小 | 512,318,375 字节（约 489 MiB，含内置 frpc） |
-| SHA-256 | `70f9b664db8122eb8f15f3d10ac2b08526902b41355f66a6bc4aa1df9c5a3459` |
+| SHA-256 | `1cd9838d526dc4a047a7457d58c1f3c39515142f8ffa81905fe4dc959912afc5` |
 | 最低系统 | Android 8.0（API 26），arm64-v8a |
 
 安装前请核对哈希：`sha256sum mc-node-0.5.7.apk`。这是自签名构建，与历史版本同签名，可直接覆盖升级。
