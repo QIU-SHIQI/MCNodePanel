@@ -87,7 +87,7 @@ pub fn load(root: &Path) -> Settings {
             .and_then(Json::as_str)
             .unwrap_or_default()
             .to_owned(),
-        // 0.5.10：缺省即「随 App 启动」。旧配置没写这个字段时也要能自启，
+        // 0.6.0：缺省即「随 App 启动」。旧配置没写这个字段时也要能自启，
         // 只有用户在面板里显式取消勾选才会写 false。
         autostart: value
             .get("autostart")
@@ -423,7 +423,7 @@ pub fn stop() -> Result<String, String> {
 
 /// 节点启动时按配置自动拉起；失败只写 stderr，不阻断面板。
 ///
-/// 0.5.10：手机刚开机时常常还没拿到网络，一次失败就再也不起会很坑。
+/// 0.6.0：手机刚开机时常常还没拿到网络，一次失败就再也不起会很坑。
 /// 所以放到后台线程里重试（首次立即试，之后每 12 秒一次，共 6 次），
 /// 一旦成功就退出重试。
 pub fn autostart(root: &Path) {

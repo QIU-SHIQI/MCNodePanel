@@ -352,7 +352,7 @@ fn run_setup(
     push(task, format!("安装器无人值守入口：{installer_main}"));
     let mut main_class = fabric::OFFLINE_MAIN_CLASS.to_owned();
 
-    // ---- 1.5 Java 运行时自检（0.5.10）----
+    // ---- 1.5 Java 运行时自检（0.6.0）----
     // 旧版本（1.21.8 及以下）走 JRE 17 / 21，26.x 走 JRE 25。真机上出现过
     // 「26.3 能搭、1.21.x 搭不了」：同一个 installer、同一份依赖，唯一变量就是
     // JRE。所以这里先用 installer 的 CLI 主类当探针，把每个随包 JRE 真跑一遍，
@@ -902,7 +902,7 @@ pub fn network_status() -> Json {
     net::probe()
 }
 
-// ===== 0.5.10：Java 运行时自检与自动选择 =====
+// ===== 0.6.0：Java 运行时自检与自动选择 =====
 
 /// 采集子进程输出（不进搭建日志），返回 (退出码, 全部行)。
 fn collect_child_quiet(mut child: Child, timeout: Duration) -> (i32, Vec<String>) {
