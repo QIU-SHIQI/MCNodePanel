@@ -941,14 +941,24 @@ pub fn remote(root: &Path) -> Json {
                 let flag = node.get("flag").and_then(Json::as_u64).unwrap_or(0);
                 let offline = flag & NODE_OFFLINE != 0;
                 let allow = flag & NODE_ALLOW_CREATE != 0 && !offline;
+                let used = tunnels
+                    .iter()
+                    .any(|tunnel| tunnel.get("node").and_then(Json::as_u64).unwrap_or(0)
+                        == id.parse::<u64>().unwrap_or(0));
                 nodes.push(crate::json! {
                     "id" => id.parse::<u64>().unwrap_or(0) as u64,
                     "name" => node.get("name").and_then(Json::as_str).unwrap_or(id),
+                    "host" => node.get("host").and_then(Json::as_str).unwrap_or_default(),
+                    "description" => node.get("description").and_then(Json::as_str).unwrap_or_default(),
+                    "vip" => node.get("vip").and_then(Json::as_u64).unwrap_or(0) as u64,
                     "band" => node.get("band").and_then(Json::as_u64).unwrap_or(0) as u64,
                     "flag" => flag,
                     "allow_create" => allow,
                     "offline" => offline,
                     "mainland" => flag & NODE_MAINLAND != 0,
+                    // 2048 = 允许穿透公开游戏（natfrp 规定：公开游戏服务器必须用这类节点）
+                    "public_game" => flag & 2048 != 0,
+                    "in_use" => used,
                 });
             }
             // 能建隧道的排前面，其余按 id 稳定排序

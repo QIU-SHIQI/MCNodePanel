@@ -2184,3 +2184,76 @@ button:disabled {
 .tc-del:hover {
   background: rgba(229, 72, 77, 0.12);
 }
+
+/* 0.6.4：新建隧道 —— 按 VIP 等级分栏选节点 */
+.node-pick-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.node-pick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+.node-tier-tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+.node-tab {
+  flex: 0 0 auto;
+  padding: 7px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-soft);
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.node-tab.on {
+  background: var(--panel);
+  color: var(--brand);
+  border-color: var(--brand);
+  font-weight: 600;
+}
+.node-pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.node-pick-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel-soft);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+}
+.node-pick-item.sel {
+  border-color: var(--brand);
+  background: var(--panel);
+}
+.node-pick-item .np-name {
+  font-weight: 600;
+}
+.node-pick-item .np-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+.node-pick-empty {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 10px 2px;
+}

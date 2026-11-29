@@ -2950,6 +2950,7 @@
     };
     $('tunnel-row-battery').onclick = requestBattery;
     $('tunnel-row-update').onclick = openReleasePage;
+    $('tunnel-only-used').onchange = renderNodePicker;
     var notify = $('tunnel-notify');
     notify.checked = localStorage.getItem('tunnel-notify') !== '0';
     notify.onchange = function () {
@@ -3482,26 +3483,7 @@
     renderAccount();
     renderTunnelCards();
 
-    var select = $('tunnel-new-node');
-    select.innerHTML = '';
-    var options = (data.nodes || []).filter(function (node) {
-      return node.allow_create;
-    });
-    if (!options.length) {
-      var option = document.createElement('option');
-      option.value = '';
-      option.textContent = '没有可建隧道的节点（可能需要实名认证）';
-      select.appendChild(option);
-    }
-    options.forEach(function (node) {
-      var item = document.createElement('option');
-      item.value = String(node.id);
-      item.textContent = node.name
-        + (node.mainland ? ' · 国内' : ' · 海外')
-        + ((node.flag && (node.flag & 2048)) ? ' · 多线' : '')
-        + (node.band ? ' · ' + node.band + ' Mbps' : '');
-      select.appendChild(item);
-    });
+    renderNodePicker();
 
     var ports = tunnelLast.ports || [];
     if (!$('tunnel-new-name').value) {
@@ -3510,6 +3492,113 @@
     if (!$('tunnel-new-port').value && ports.length) {
       $('tunnel-new-port').value = ports[0].port;
     }
+  }
+
+  /* ---------------- 按 VIP 等级分栏选节点（0.6.4） ---------------- */
+
+  var nodeTierNames = ['普通节点', '青铜节点', '白银节点', '黄金节点', '铂金节点', '钻石节点'];
+  var nodeTier = -1;
+  var nodeTierTab = null;
+
+  function tierLabel(vip) {
+    var n = Number(vip) || 0;
+    return nodeTierNames[n] || ('VIP ' + n + ' 节点');
+  }
+
+  function renderNodePicker() {
+    var tabs = $('tunnel-node-tabs');
+    var list = $('tunnel-node-list');
+    if (!tabs || !list) {
+      return;
+    }
+    var all = (remoteData.nodes || []).filter(function (node) {
+      return node.allow_create;
+    });
+    var tiers = [];
+    all.forEach(function (node) {
+      var vip = Number(node.vip) || 0;
+      if (tiers.indexOf(vip) < 0) {
+        tiers.push(vip);
+      }
+    });
+    tiers.sort(function (a, b) { return a - b; });
+    if (tiers.indexOf(nodeTier) < 0) {
+      nodeTier = tiers.length ? tiers[0] : -1;
+    }
+
+    tabs.innerHTML = '';
+    tiers.forEach(function (vip) {
+      var tab = document.createElement('button');
+      tab.type = 'button';
+      tab.className = 'node-tab' + (vip === nodeTier ? ' on' : '');
+      tab.textContent = tierLabel(vip);
+      tab.onclick = function () {
+        nodeTier = vip;
+        nodeTierTab = null;
+        $('tunnel-new-node').value = '';
+        renderNodePicker();
+      };
+      tabs.appendChild(tab);
+    });
+    if (!tiers.length) {
+      var emptyTab = document.createElement('div');
+      emptyTab.className = 'node-pick-empty';
+      emptyTab.textContent = '没有可建隧道的节点（可能需要实名认证）';
+      tabs.appendChild(emptyTab);
+    }
+
+    var onlyUsed = $('tunnel-only-used').checked;
+    var nodes = all.filter(function (node) {
+      return (Number(node.vip) || 0) === nodeTier;
+    });
+    if (onlyUsed) {
+      nodes = nodes.filter(function (node) {
+        return !!node.in_use;
+      });
+    }
+    list.innerHTML = '';
+    if (!nodes.length) {
+      var tip = document.createElement('div');
+      tip.className = 'node-pick-empty';
+      tip.textContent = onlyUsed
+        ? '这一档里没有你正在使用的节点，取消勾选即可看全部'
+        : '这一档暂时没有可建隧道的节点';
+      list.appendChild(tip);
+      return;
+    }
+    nodes.forEach(function (node) {
+      var id = String(node.id);
+      if (nodeTierTab === null && $('tunnel-new-node').value) {
+        nodeTierTab = $('tunnel-new-node').value;
+      }
+      var item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'node-pick-item' + (id === nodeTierTab ? ' sel' : '');
+      var name = document.createElement('span');
+      name.className = 'np-name';
+      name.textContent = node.name
+        + (node.in_use ? ' · 使用中' : '')
+        + (node.public_game ? ' · 可公开游戏' : '');
+      var meta = document.createElement('span');
+      meta.className = 'np-meta';
+      meta.textContent = (node.mainland ? '国内' : '海外')
+        + (node.band ? ' · ' + node.band + ' Mbps' : '')
+        + (node.host ? ' · ' + node.host : '');
+      item.appendChild(name);
+      item.appendChild(meta);
+      if (node.description) {
+        var desc = document.createElement('span');
+        desc.className = 'np-meta';
+        desc.textContent = node.description;
+        item.appendChild(desc);
+      }
+      item.onclick = function () {
+        nodeTierTab = id;
+        $('tunnel-new-node').value = id;
+        renderNodePicker();
+      };
+      list.appendChild(item);
+    });
   }
 
   async function createTunnel() {
