@@ -608,9 +608,7 @@
           <label>访问密钥
             <input id="tunnel-token" type="password" autocomplete="off" placeholder="natfrp 控制台 → 用户信息 → 访问密钥">
           </label>
-          <label>隧道 ID
-            <input id="tunnel-id" type="text" inputmode="numeric" autocomplete="off" placeholder="例如 123456，多个用英文逗号分隔">
-          </label>
+          <div class="form-wide muted" id="tunnel-ids-hint">不用填隧道 ID：保存访问密钥后会自动读取账号下的全部隧道，在「隧道」页用开关选择要启用哪几条。</div>
           <label class="check"><input id="tunnel-autostart" type="checkbox" checked> 启动 App 时自动连接（推荐）</label>
           <label class="check"><input id="tunnel-clear" type="checkbox"> 清空已保存的访问密钥</label>
           <div class="form-wide tunnel-actions">

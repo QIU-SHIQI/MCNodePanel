@@ -145,6 +145,11 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
                 Ok(state) => state,
                 Err(response) => return response,
             };
+            // 旧配置：只存了密钥、隧道 ID 还是手填的旧值/空值 → 按账号真实列表补齐一次。
+            let settings = crate::tunnel::load(&state.root);
+            if !settings.token.trim().is_empty() && settings.all_ids().is_empty() {
+                let _ = crate::tunnel::sync_tunnels_from_remote(&state.root);
+            }
             Response::json(200, &crate::tunnel::remote(&state.root))
         }
 
@@ -215,17 +220,29 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
             });
             match crate::tunnel::save(&state.root, token, tunnel, autostart, clear_token, enabled)
             {
-                Ok(settings) => Response::json(
-                    200,
-                    &crate::json! {
-                        "ok" => true,
-                        "configured" => settings.ready(),
-                        "autostart" => settings.autostart,
-                        "has_token" => !settings.token.is_empty(),
-                        "tunnel" => settings.tunnel.clone(),
-                        "enabled" => Json::Arr(settings.active_ids().into_iter().map(Json::Str).collect()),
-                    },
-                ),
+                Ok(settings) => {
+                    // 0.6.3：只需密钥登录。保存后立刻按账号真实隧道列表覆盖本地 ID。
+                    let mut sync_error = String::new();
+                    if !settings.token.is_empty() {
+                        if let Err(error) = crate::tunnel::sync_tunnels_from_remote(&state.root) {
+                            sync_error = error;
+                        }
+                    }
+                    let fresh = crate::tunnel::load(&state.root);
+                    Response::json(
+                        200,
+                        &crate::json! {
+                            "ok" => true,
+                            "configured" => fresh.ready(),
+                            "autostart" => fresh.autostart,
+                            "has_token" => !fresh.token.is_empty(),
+                            "tunnel" => fresh.tunnel.clone(),
+                            "ids" => Json::Arr(fresh.all_ids().into_iter().map(Json::Str).collect()),
+                            "enabled" => Json::Arr(fresh.active_ids().into_iter().map(Json::Str).collect()),
+                            "sync_error" => sync_error.as_str(),
+                        },
+                    )
+                }
                 Err(error) => Response::error(400, &error),
             }
         }

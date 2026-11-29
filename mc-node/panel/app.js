@@ -3026,9 +3026,10 @@
     $('tunnel-crumb').textContent = statusText;
 
     // 密钥永不回显：只给掩码，留空表示不修改
-    if (document.activeElement !== $('tunnel-id')) {
-      $('tunnel-id').value = data.tunnel || '';
-    }
+    var ids = data.ids || (data.tunnel ? String(data.tunnel).split(',') : []);
+    $('tunnel-ids-hint').textContent = ids.length
+      ? ('已从账号读取 ' + ids.length + ' 条隧道：' + ids.join(', ') + '。在「隧道」页用开关选择要启用的即可。')
+      : (data.has_token ? '账号下还没有隧道，展开「隧道」页的「新建 TCP 隧道」建一条。' : '不用填隧道 ID：保存访问密钥后会自动读取账号下的全部隧道。');
     $('tunnel-autostart').checked = !!data.autostart;
     $('tunnel-token').placeholder = data.has_token
       ? '已保存 ' + (data.token_hint || '') + '，留空则不修改'
@@ -3361,8 +3362,8 @@
   /* ---------------- 设置 ---------------- */
 
   async function saveTunnel() {
+    // 只需访问密钥：隧道 ID 由账号接口自动读取，不再手填。
     var payload = {
-      tunnel: $('tunnel-id').value,
       autostart: $('tunnel-autostart').checked
     };
     var token = $('tunnel-token').value.trim();
@@ -3376,7 +3377,13 @@
       var data = await api('POST', '/api/tunnel/config', payload);
       $('tunnel-token').value = '';
       $('tunnel-clear').checked = false;
-      toast(data.configured ? '穿透配置已保存' : '已保存，但还缺凭据');
+      if (data.sync_error) {
+        toast('密钥已保存，但读取隧道失败：' + data.sync_error, true);
+      } else {
+        toast(data.configured
+          ? '已登录，读到 ' + (data.ids || []).length + ' 条隧道'
+          : '密钥已保存，但账号下还没有隧道');
+      }
       loadTunnel();
       // 存好密钥就等于「登录」过，直接读出账号与隧道，之后每次打开都自动登录。
       if (data.has_token) {
@@ -3505,17 +3512,6 @@
     }
   }
 
-  async function useTunnel(item) {
-    $('tunnel-id').value = String(item.id);
-    try {
-      await api('POST', '/api/tunnel/config', { tunnel: String(item.id) });
-      toast('已选用隧道 #' + item.id + '，打开开关即可启用');
-      loadTunnel();
-    } catch (error) {
-      toast(error.message, true);
-    }
-  }
-
   async function createTunnel() {
     var name = $('tunnel-new-name').value.trim();
     var node = $('tunnel-new-node').value;
@@ -3536,9 +3532,14 @@
         port: port
       });
       $('tunnel-create-hint').textContent = '已创建 #' + data.id;
-      $('tunnel-id').value = String(data.id);
-      await api('POST', '/api/tunnel/config', { tunnel: String(data.id) });
-      toast('隧道 #' + data.id + ' 已创建并填入，打开开关即可启用');
+      // 新隧道直接并入启用集合，并让 frpc 按新集合重起。
+      var ids = (tunnelLast.ids || []).map(String);
+      if (ids.indexOf(String(data.id)) < 0) {
+        ids.push(String(data.id));
+      }
+      await api('POST', '/api/tunnel/config', { tunnel: ids.join(','), enabled: ids });
+      await api('POST', '/api/tunnel/toggle', { id: String(data.id), on: true });
+      toast('隧道 #' + data.id + ' 已创建并启用');
       await loadTunnel();
       loadRemote();
     } catch (error) {

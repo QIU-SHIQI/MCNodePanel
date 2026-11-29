@@ -590,6 +590,35 @@ pub fn toggle(root: &Path, id: &str, on: bool) -> Result<String, String> {
     Ok(note)
 }
 
+/// 只凭访问密钥登录：从 natfrp `/tunnels` 拉回账号下所有隧道，
+/// 直接写进本地 `tunnel` / `enabled`，用户不用再手填隧道 ID。
+/// 已有本地 ID 也会被账号里的真实列表覆盖（账号是唯一来源）。
+pub fn sync_tunnels_from_remote(root: &Path) -> Result<Vec<String>, String> {
+    let settings = load(root);
+    let token = settings.token.trim().to_owned();
+    if token.is_empty() {
+        return Err("还没有保存访问密钥，先登录".into());
+    }
+    let value = crate::net::fetch_json_authed(&format!("{API_BASE}/tunnels"), &token, 30)?;
+    let mut ids: Vec<String> = value
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.get("id").and_then(Json::as_u64))
+                .filter(|id| *id > 0)
+                .map(|id| id.to_string())
+                .collect::<Vec<String>>()
+        })
+        .unwrap_or_default();
+    ids.sort_by_key(|id| id.parse::<u64>().unwrap_or(0));
+    ids.dedup();
+    let mut next = settings;
+    next.tunnel = ids.join(",");
+    next.enabled = Some(ids.clone());
+    store(root, &next)?;
+    Ok(ids)
+}
+
 /// 删除一条隧道：先调 natfrp `POST /tunnel/delete`，确认真的删掉了再从本地配置摘除。
 ///
 /// 远端删除是不可恢复的（隧道 ID 会作废），所以顺序是「先远端、后本地」：
