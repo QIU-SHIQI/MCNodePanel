@@ -119,10 +119,23 @@ pub fn save(
     if let Some(value) = tunnel {
         let value = value.trim();
         if !value.is_empty() {
-            if !value.chars().all(|c| c.is_ascii_digit()) {
-                return Err("隧道 ID 只能是数字，请填写 natfrp 控制台隧道列表里的「隧道 ID」".into());
+            // frpc -f 支持 `<token>:<id>[,<id>...]`，这里顺手把空格归一化掉。
+            let normalized: String = value
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(",");
+            let ok = !normalized.is_empty()
+                && normalized
+                    .split(',')
+                    .all(|part| part.chars().all(|c| c.is_ascii_digit()));
+            if !ok {
+                return Err(
+                    "隧道 ID 只能是数字；多个隧道用英文逗号分隔，例如 123456,234567".into(),
+                );
             }
-            settings.tunnel = value.to_owned();
+            settings.tunnel = normalized;
         }
     }
     if let Some(value) = autostart {
@@ -240,9 +253,21 @@ fn record_exit(text: String) {
     }
 }
 
-/// 从日志里找公网地址。natfrp 的文案有「远程地址: xxx.natfrp.cloud:12345」
-/// 与英文 "remote address" 两种，取冒号后第一个非空片段。
+/// 从日志里找公网地址。实测 0.51.0-sakura-15.1 的输出是
+/// `xxx 隧道启动成功` + `使用 >>abc.natfrp.cloud:12345<< 连接你的隧道`
+/// （`Use >>%s<< to connect`），旧文档里的「远程地址:」也一并兼容。
 fn extract_address(line: &str) -> Option<String> {
+    // 1) 最可靠：natfrp 用 >>地址<< 括起来
+    if let Some(start) = line.find(">>") {
+        let rest = &line[start + 2..];
+        if let Some(end) = rest.find("<<") {
+            let addr = rest[..end].trim();
+            if !addr.is_empty() && addr.contains(':') {
+                return Some(addr.to_owned());
+            }
+        }
+    }
+    // 2) 兼容旧文案
     for key in ["远程地址", "远程端口", "remote address"] {
         if let Some(pos) = line.find(key) {
             let rest = &line[pos + key.len()..];
