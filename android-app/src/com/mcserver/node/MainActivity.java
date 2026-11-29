@@ -17,6 +17,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -138,6 +139,9 @@ public class MainActivity extends Activity {
         web = new WebView(this);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
+        // 0.6.1：给面板一个极小的宿主桥，内网穿透「设置」页用它发通知、开链接、
+        // 申请电池优化豁免。只暴露这三个不需要参数校验的动作，不碰文件与令牌。
+        web.addJavascriptInterface(new HostBridge(), "MCNodeHost");
         // 0.2.2 起面板免令牌：WebView 直接打开本机端口，无需传 token。
         web.setWebViewClient(new WebViewClient());
         // 0.3.0：面板里 window.open / target=_blank 默认被 WebView 吞掉导致白屏，
@@ -1357,6 +1361,86 @@ public class MainActivity extends Activity {
                 (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager != null) {
             manager.notify(1, notification);
+        }
+    }
+
+    /** 0.6.1：面板 → App 的最小宿主能力（内网穿透设置页用）。 */
+    private class HostBridge {
+        @JavascriptInterface
+        public void notify(String title, String text) {
+            final String head = title == null || title.isEmpty() ? "MC Node 面板" : title;
+            final String body = text == null ? "" : text;
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    postTunnelNotification(head, body);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openUrl(String url) {
+            if (url == null || url.isEmpty()) {
+                return;
+            }
+            final String target = url;
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(target)));
+                    } catch (Throwable error) {
+                        Toast.makeText(MainActivity.this, "打不开链接：" + error,
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void requestIgnoreBattery() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        startActivity(new Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:" + getPackageName())));
+                    } catch (Throwable first) {
+                        try {
+                            startActivity(new Intent(
+                                    Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                        } catch (Throwable second) {
+                            Toast.makeText(MainActivity.this,
+                                    "请在系统设置 → 应用 → 电池 里手动关闭优化",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    /** 内网穿透连上时发一条普通通知（不覆盖常驻的前台服务通知，id 用 2）。 */
+    private void postTunnelNotification(String title, String text) {
+        createChannel();
+        Intent intent = new Intent(this, MainActivity.class);
+        PendingIntent pending = PendingIntent.getActivity(this, 0, intent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, CHANNEL)
+                : new Notification.Builder(this);
+        Notification notification = builder
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setAutoCancel(true)
+                .setContentIntent(pending)
+                .build();
+        NotificationManager manager =
+                (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null) {
+            manager.notify(2, notification);
         }
     }
 

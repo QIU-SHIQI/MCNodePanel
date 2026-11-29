@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.mcserver.node"
-    android:versionCode="32"
-    android:versionName="0.6.0">
+    android:versionCode="33"
+    android:versionName="0.6.1">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
 
@@ -14,6 +14,8 @@
     <!-- Android 14（API 34）起前台服务必须声明类型对应的权限。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 0.6.1：内网穿透设置页可一键申请电池优化豁免，减少后台被系统冻结。 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!--
       0.2.5 起首次启动主动申请完整的文件存储与读取权限。

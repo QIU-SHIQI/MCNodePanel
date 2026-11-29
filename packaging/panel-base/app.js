@@ -2875,10 +2875,6 @@
 
   /* ---------------- 0.5.6：内网穿透（内置 natfrp frpc） ---------------- */
 
-  var tunnelTimer = null;
-  var tunnelSeq = 0;
-  var tunnelLast = {};
-
   /* 说明类文本统一入口：短的直接显示，长的折成 <details>，
      避免在手机上一条说明就把整屏吃掉（用户反馈的核心问题）。 */
   function fillNote(el, text) {
@@ -2920,10 +2916,80 @@
     return total + ' 秒';
   }
 
+  /* ================= 0.6.1 内网穿透：隧道 / 日志 / 设置 ================= */
+
+  var tunnelTab = 'tunnels';
+  var tunnelLast = {};
+  var tunnelLines = [];
+  var tunnelSeq = 0;
+  var tunnelTimer = null;
+  var remoteData = { user: {}, tunnels: [], nodes: [] };
+  var remoteLoaded = false;
+  var tunnelNotified = false;
+
+  function bindTunnelTabs() {
+    Array.prototype.forEach.call(document.querySelectorAll('.tp-tab'), function (btn) {
+      btn.onclick = function () {
+        switchTunnelTab(btn.getAttribute('data-tp'));
+      };
+    });
+    $('tunnel-log-clear').onclick = function () {
+      tunnelLines = [];
+      renderTunnelLog();
+    };
+  }
+
+  function bindTunnelSettings() {
+    $('tunnel-row-logout').onclick = logoutTunnel;
+    $('tunnel-row-refresh').onclick = function () {
+      loadRemote();
+    };
+    $('tunnel-row-theme').onclick = function () {
+      cycleTheme();
+      syncTunnelSettings();
+    };
+    $('tunnel-row-battery').onclick = requestBattery;
+    $('tunnel-row-update').onclick = openReleasePage;
+    var notify = $('tunnel-notify');
+    notify.checked = localStorage.getItem('tunnel-notify') !== '0';
+    notify.onchange = function () {
+      localStorage.setItem('tunnel-notify', notify.checked ? '1' : '0');
+    };
+  }
+
+  function switchTunnelTab(name) {
+    tunnelTab = name;
+    Array.prototype.forEach.call(document.querySelectorAll('.tp-tab'), function (btn) {
+      btn.classList.toggle('on', btn.getAttribute('data-tp') === name);
+    });
+    ['tunnels', 'log', 'set'].forEach(function (key) {
+      var pane = $('tp-' + key);
+      if (pane) {
+        pane.classList.toggle('hidden', key !== name);
+      }
+    });
+    if (name === 'log') {
+      renderTunnelLog();
+    }
+    if (name === 'set') {
+      syncTunnelSettings();
+    }
+  }
+
+  function syncTunnelSettings() {
+    var mode = document.documentElement.getAttribute('data-theme-mode') || 'system';
+    $('tunnel-theme-hint').textContent =
+      mode === 'dark' ? '已开启' : (mode === 'light' ? '已关闭' : '跟随系统');
+  }
+
   function openTunnel() {
     show($('tunnel'));
     tunnelSeq = 0;
-    $('tunnel-log').textContent = '';
+    tunnelLines = [];
+    tunnelNotified = false;
+    $('tunnel-log').textContent = '等待日志…';
+    switchTunnelTab('tunnels');
+    syncTunnelSettings();
     loadTunnel();
     if (!remoteLoaded) {
       loadRemote();
@@ -2953,13 +3019,16 @@
   function renderTunnel(data) {
     data = data || {};
     tunnelLast = data;
-    var statusText = data.running
+    var running = !!data.running;
+    var statusText = running
       ? (data.connected ? '运行中 · 已连接' : '运行中 · 连接中')
       : (data.configured ? '已配置 · 未启动' : '未配置');
     $('tunnel-crumb').textContent = statusText;
 
     // 密钥永不回显：只给掩码，留空表示不修改
-    $('tunnel-id').value = data.tunnel || '';
+    if (document.activeElement !== $('tunnel-id')) {
+      $('tunnel-id').value = data.tunnel || '';
+    }
     $('tunnel-autostart').checked = !!data.autostart;
     $('tunnel-token').placeholder = data.has_token
       ? '已保存 ' + (data.token_hint || '') + '，留空则不修改'
@@ -2967,7 +3036,7 @@
     $('tunnel-hint').textContent = data.configured ? '' : '填好密钥和隧道 ID 后点「保存配置」';
 
     var rows = [];
-    if (data.running) {
+    if (running) {
       rows.push('● 运行中 · pid ' + data.pid + ' · 已运行 ' + fmtUptime(data.uptime));
     } else {
       rows.push('○ 未运行');
@@ -2982,33 +3051,234 @@
       rows.push('⚠ 找不到 frpc 二进制，请重装 App');
     }
     $('tunnel-status').textContent = rows.join('\n');
-    $('tunnel-status').classList.toggle('on', !!data.running);
+    $('tunnel-status').classList.toggle('on', running);
 
-    // 端口对照：natfrp 隧道里「本地端口」照这里填
-    var ports = data.ports || [];
-    var box = $('tunnel-ports');
+    $('tunnel-start').disabled = !data.configured || running;
+    $('tunnel-stop').disabled = !running;
+
+    renderTunnelCards();
+    renderTunnelPorts(data.ports || []);
+    renderAccount();
+
+    // 0.6.1：连接成功发系统通知（对应官方 App 的「隧道启动成功通知」）
+    if (running && data.connected && !tunnelNotified) {
+      tunnelNotified = true;
+      notifyTunnelReady(data.address);
+    }
+    if (!running) {
+      tunnelNotified = false;
+    }
+  }
+
+  function renderTunnelCards() {
+    var box = $('tunnel-cards');
+    if (!box) {
+      return;
+    }
     box.innerHTML = '';
-    if (ports.length) {
+    var enabled = (tunnelLast.enabled || []).map(String);
+    var ids = (tunnelLast.ids || []).map(String);
+    var cards = (remoteData.tunnels || []).slice();
+    ids.forEach(function (id) {
+      var exists = cards.some(function (item) {
+        return String(item.id) === id;
+      });
+      if (!exists) {
+        cards.push({ id: Number(id), name: '隧道 #' + id });
+      }
+    });
+    if (!cards.length) {
+      var empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = tunnelLast.has_token
+        ? '还没有隧道，展开下面「新建 TCP 隧道」建一条'
+        : '先在「设置」里填访问密钥并保存，这里会列出你的隧道';
+      box.appendChild(empty);
+      return;
+    }
+    cards.forEach(function (item) {
+      var id = String(item.id);
+      var on = enabled.indexOf(id) >= 0;
+      var card = document.createElement('div');
+      card.className = 'tunnel-card' + (on ? ' on' : '');
+
       var head = document.createElement('div');
-      head.className = 'muted';
-      head.textContent = 'natfrp 隧道里「本地地址」填 127.0.0.1，「本地端口」对照：';
-      box.appendChild(head);
-      ports.forEach(function (row) {
-        var chip = document.createElement('span');
-        chip.className = 'tunnel-port';
-        chip.textContent = row.name + ' · ' + row.port;
-        box.appendChild(chip);
+      head.className = 'tc-head';
+      var name = document.createElement('div');
+      name.className = 'tc-name';
+      name.textContent = item.name || ('隧道 #' + id);
+      var label = document.createElement('label');
+      label.className = 'switch';
+      var input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = on;
+      input.disabled = !tunnelLast.has_token;
+      var track = document.createElement('span');
+      track.className = 'switch-track';
+      input.onchange = function () {
+        toggleTunnel(id, input.checked, input);
+      };
+      label.appendChild(input);
+      label.appendChild(track);
+      head.appendChild(name);
+      head.appendChild(label);
+      card.appendChild(head);
+
+      if (item.note) {
+        var note = document.createElement('div');
+        note.className = 'tc-note';
+        note.textContent = item.note;
+        card.appendChild(note);
+      }
+      var meta = document.createElement('div');
+      meta.className = 'tc-meta';
+      meta.textContent = nodeName(item.node) + (item.online ? ' · 在线' : '');
+      card.appendChild(meta);
+
+      var addr = document.createElement('div');
+      addr.className = 'tc-addr';
+      addr.textContent = (item.remote || '—') + ' → '
+        + (item.local_ip || '127.0.0.1') + ':' + (item.local_port || '—');
+      card.appendChild(addr);
+
+      var foot = document.createElement('div');
+      foot.className = 'tc-foot';
+      var tag = document.createElement('span');
+      tag.className = 'tc-tag' + (on ? ' live' : '');
+      tag.textContent = (item.type || 'tcp').toUpperCase();
+      var hint = document.createElement('span');
+      hint.className = 'muted';
+      hint.textContent = on ? '已启用 · 点开关停用' : '已停用 · 点开关启用';
+      foot.appendChild(tag);
+      foot.appendChild(hint);
+      card.appendChild(foot);
+      box.appendChild(card);
+    });
+  }
+
+  function nodeName(id) {
+    var nodes = remoteData.nodes || [];
+    for (var i = 0; i < nodes.length; i++) {
+      if (String(nodes[i].id) === String(id)) {
+        return nodes[i].name + (nodes[i].mainland ? ' · 国内' : '');
+      }
+    }
+    return id ? ('节点 #' + id) : '节点未知';
+  }
+
+  function renderTunnelPorts(ports) {
+    var box = $('tunnel-ports');
+    if (!box) {
+      return;
+    }
+    box.innerHTML = '';
+    if (!ports.length) {
+      return;
+    }
+    var head = document.createElement('div');
+    head.className = 'muted';
+    head.textContent = 'natfrp 隧道里「本地地址」填 127.0.0.1，「本地端口」对照：';
+    box.appendChild(head);
+    ports.forEach(function (row) {
+      var chip = document.createElement('span');
+      chip.className = 'tunnel-port';
+      chip.textContent = row.name + ' · ' + row.port;
+      box.appendChild(chip);
+    });
+  }
+
+  function renderAccount() {
+    var box = $('tunnel-account');
+    if (!box) {
+      return;
+    }
+    box.innerHTML = '';
+    var user = remoteData.user || {};
+    var line = document.createElement('div');
+    line.className = 'ta-line';
+    var strong = document.createElement('strong');
+    strong.textContent = user.name ? ('#' + (user.id || '') + ' ' + user.name) : '未登录';
+    line.appendChild(strong);
+    if (user.name) {
+      var badge = document.createElement('span');
+      badge.className = 'ta-badge';
+      badge.textContent = user.realname ? '已实名' : '未实名';
+      line.appendChild(badge);
+    }
+    box.appendChild(line);
+    var sub = document.createElement('div');
+    sub.className = 'ta-sub muted';
+    sub.textContent = user.name
+      ? ((user.group || '普通用户') + ' · 今日 ' + fmtBytes(user.traffic_today)
+        + ' · 剩余 ' + fmtBytes(user.traffic_left)
+        + (user.tunnel_quota ? ' · 隧道上限 ' + user.tunnel_quota : ''))
+      : '在下面填访问密钥并保存，即可自动登录';
+    box.appendChild(sub);
+  }
+
+  async function toggleTunnel(id, on, input) {
+    if (input) {
+      input.disabled = true;
+    }
+    try {
+      var data = await api('POST', '/api/tunnel/toggle', { id: id, on: on });
+      toast(data.note || (on ? '已启用' : '已停用'));
+      await loadTunnel();
+      loadTunnelLog();
+    } catch (error) {
+      toast(error.message, true);
+      if (input) {
+        input.checked = !on;
+      }
+      await loadTunnel();
+    } finally {
+      if (input) {
+        input.disabled = false;
+      }
+    }
+  }
+
+  /* ---------------- 日志 ---------------- */
+
+  function fmtClock(secs) {
+    if (!secs) {
+      return '';
+    }
+    var d = new Date(secs * 1000);
+    var pad = function (n) {
+      return (n < 10 ? '0' : '') + n;
+    };
+    return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+
+  function lineNode(line) {
+    var row = document.createElement('div');
+    row.className = 'lv-' + (line.level || 'I');
+    var ts = document.createElement('span');
+    ts.className = 'ts';
+    ts.textContent = (line.ts ? line.ts + ' ' : '') + (line.level || 'I') + ' ';
+    row.appendChild(ts);
+    var body = document.createElement('span');
+    body.textContent = line.text;
+    row.appendChild(body);
+    return row;
+  }
+
+  function renderTunnelLog() {
+    var pre = $('tunnel-log');
+    if (!pre) {
+      return;
+    }
+    pre.textContent = '';
+    if (!tunnelLines.length) {
+      pre.textContent = '还没有日志。打开某条隧道的开关后，这里会显示 frpc 的连接过程。';
+    } else {
+      tunnelLines.forEach(function (line) {
+        pre.appendChild(lineNode(line));
       });
     }
-
-    $('tunnel-start').disabled = !data.configured || !!data.running;
-    $('tunnel-stop').disabled = !data.running;
-
-    // 首次打开把已有日志铺上，之后靠 since 增量续
-    if (tunnelSeq === 0 && (data.log || []).length) {
-      (data.log || []).forEach(appendTunnelLine);
-      tunnelSeq = data.seq || 0;
-    }
+    $('tunnel-log-count').textContent = tunnelLines.length ? (tunnelLines.length + ' 行') : '';
+    pre.scrollTop = pre.scrollHeight;
   }
 
   function appendTunnelLine(row) {
@@ -3016,13 +3286,30 @@
     if (!text) {
       return;
     }
-    var pre = $('tunnel-log');
-    pre.textContent += (pre.textContent ? '\n' : '') + text;
-    var lines = pre.textContent.split('\n');
-    if (lines.length > 400) {
-      pre.textContent = lines.slice(lines.length - 400).join('\n');
+    var line = {
+      ts: row && row.ts ? fmtClock(row.ts) : '',
+      level: (row && row.level) || 'I',
+      text: text
+    };
+    if (row && row.seq) {
+      tunnelSeq = Math.max(tunnelSeq, row.seq);
     }
-    pre.scrollTop = pre.scrollHeight;
+    tunnelLines.push(line);
+    if (tunnelLines.length > 600) {
+      tunnelLines = tunnelLines.slice(tunnelLines.length - 600);
+    }
+    if (tunnelTab === 'log') {
+      var pre = $('tunnel-log');
+      if (pre && tunnelLines.length > 1) {
+        pre.appendChild(lineNode(line));
+        $('tunnel-log-count').textContent = tunnelLines.length + ' 行';
+        if ($('tunnel-log-follow').checked) {
+          pre.scrollTop = pre.scrollHeight;
+        }
+      } else {
+        renderTunnelLog();
+      }
+    }
   }
 
   async function loadTunnelLog() {
@@ -3032,7 +3319,6 @@
       if (data.seq) {
         tunnelSeq = data.seq;
       }
-      // 公网地址要等 frpc 连上才出现，拿到了就整体刷新一次状态区
       if (data.address && !tunnelLast.address) {
         loadTunnel();
       }
@@ -3040,6 +3326,8 @@
       /* 轮询失败静默处理，下一次再试 */
     }
   }
+
+  /* ---------------- 设置 ---------------- */
 
   async function saveTunnel() {
     var payload = {
@@ -3059,9 +3347,8 @@
       $('tunnel-clear').checked = false;
       toast(data.configured ? '穿透配置已保存' : '已保存，但还缺凭据');
       loadTunnel();
-      // 0.6.0：存好密钥就等于「登录」过，这里直接把账号与隧道读出来，
-      // 之后每次打开抽屉都会自动带上已保存的密钥（自动登录）。
-      if (data.configured || (data.has_token && data.tunnel)) {
+      // 存好密钥就等于「登录」过，直接读出账号与隧道，之后每次打开都自动登录。
+      if (data.has_token) {
         loadRemote();
       }
     } catch (error) {
@@ -3069,20 +3356,60 @@
     }
   }
 
-  async function startTunnel() {
+  async function logoutTunnel() {
+    if (!window.confirm('清空本机保存的访问密钥？之后需要重新粘贴密钥才能登录。')) {
+      return;
+    }
     try {
-      var data = await api('POST', '/api/tunnel/start', {});
-      toast(data.note || 'frpc 已启动');
-      loadTunnel();
+      await api('POST', '/api/tunnel/config', { clear_token: true });
+      remoteData = { user: {}, tunnels: [], nodes: [] };
+      remoteLoaded = false;
+      $('tunnel-token').value = '';
+      toast('已退出登录');
+      await loadTunnel();
+      renderAccount();
+      renderTunnelCards();
     } catch (error) {
       toast(error.message, true);
     }
   }
 
-  /* ---- 0.5.8：用访问密钥读 natfrp 账号 / 隧道 / 节点，并直接建隧道 ---- */
+  function requestBattery() {
+    var host = window.MCNodeHost;
+    if (host && host.requestIgnoreBattery) {
+      host.requestIgnoreBattery();
+      toast('已打开系统的电池优化设置');
+    } else {
+      toast('当前版本不支持直接跳转，请在系统设置 → 应用 → 电池 里关闭优化', true);
+    }
+  }
 
-  var remoteNodes = [];
-  var remoteLoaded = false;
+  function openReleasePage() {
+    var url = 'https://github.com/QIU-SHIQI/MCNodePanel/releases/latest';
+    var host = window.MCNodeHost;
+    if (host && host.openUrl) {
+      host.openUrl(url);
+    } else {
+      window.open(url, '_blank');
+    }
+  }
+
+  function notifyTunnelReady(address) {
+    if (localStorage.getItem('tunnel-notify') === '0') {
+      return;
+    }
+    var host = window.MCNodeHost;
+    if (!host || !host.notify) {
+      return;
+    }
+    try {
+      host.notify('内网穿透已连接', address ? ('公网地址 ' + address) : '隧道已启动，公网可以连了');
+    } catch (error) {
+      /* 通知失败不影响主流程 */
+    }
+  }
+
+  /* ---------------- natfrp 账号 / 隧道 / 节点 ---------------- */
 
   async function loadRemote() {
     var hint = $('tunnel-remote-hint');
@@ -3090,6 +3417,11 @@
     try {
       var data = await api('GET', '/api/tunnel/remote');
       remoteLoaded = true;
+      remoteData = {
+        user: (data && data.user) || {},
+        tunnels: (data && data.tunnels) || [],
+        nodes: (data && data.nodes) || []
+      };
       renderRemote(data);
     } catch (error) {
       hint.textContent = error.message;
@@ -3109,52 +3441,21 @@
         + ' · 剩余 ' + fmtBytes(user.traffic_left)
         + (user.tunnel_quota ? ' · 隧道上限 ' + user.tunnel_quota : '');
     }
-
-    var list = $('tunnel-remote-list');
-    list.innerHTML = '';
-    var tunnels = data.tunnels || [];
-    if (!tunnels.length) {
-      var empty = document.createElement('div');
-      empty.className = 'muted';
-      empty.textContent = data.error
-        ? '隧道列表读取失败：' + data.error
-        : '这个账号还没有隧道，用下面的表单建一条';
-      list.appendChild(empty);
-    }
-    tunnels.forEach(function (item) {
-      // 全部用 textContent 拼，隧道名来自远端，不进 innerHTML
-      var row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'tunnel-item' + (item.online ? ' on' : '');
-      var name = document.createElement('span');
-      name.className = 'tunnel-item-name';
-      name.textContent = (item.name || '未命名') + ' · #' + item.id;
-      var meta = document.createElement('span');
-      meta.className = 'tunnel-item-meta';
-      meta.textContent = (item.type || 'tcp')
-        + ' · 本地 ' + (item.local_ip || '127.0.0.1') + ':' + item.local_port
-        + (item.remote ? ' · 远程 ' + item.remote : '')
-        + (item.online ? ' · 在线' : '');
-      row.appendChild(name);
-      row.appendChild(meta);
-      row.onclick = function () {
-        useTunnel(item);
-      };
-      list.appendChild(row);
-    });
+    renderAccount();
+    renderTunnelCards();
 
     var select = $('tunnel-new-node');
     select.innerHTML = '';
-    remoteNodes = (data.nodes || []).filter(function (node) {
+    var options = (data.nodes || []).filter(function (node) {
       return node.allow_create;
     });
-    if (!remoteNodes.length) {
+    if (!options.length) {
       var option = document.createElement('option');
       option.value = '';
       option.textContent = '没有可建隧道的节点（可能需要实名认证）';
       select.appendChild(option);
     }
-    remoteNodes.forEach(function (node) {
+    options.forEach(function (node) {
       var item = document.createElement('option');
       item.value = String(node.id);
       item.textContent = node.name
@@ -3176,7 +3477,7 @@
     $('tunnel-id').value = String(item.id);
     try {
       await api('POST', '/api/tunnel/config', { tunnel: String(item.id) });
-      toast('已选用隧道 #' + item.id + '，点「启动」');
+      toast('已选用隧道 #' + item.id + '，打开开关即可启用');
       loadTunnel();
     } catch (error) {
       toast(error.message, true);
@@ -3205,11 +3506,21 @@
       $('tunnel-create-hint').textContent = '已创建 #' + data.id;
       $('tunnel-id').value = String(data.id);
       await api('POST', '/api/tunnel/config', { tunnel: String(data.id) });
-      toast('隧道 #' + data.id + ' 已创建并填入，点「启动」');
-      loadTunnel();
+      toast('隧道 #' + data.id + ' 已创建并填入，打开开关即可启用');
+      await loadTunnel();
       loadRemote();
     } catch (error) {
       $('tunnel-create-hint').textContent = '';
+      toast(error.message, true);
+    }
+  }
+
+  async function startTunnel() {
+    try {
+      var data = await api('POST', '/api/tunnel/start', {});
+      toast(data.note || 'frpc 已启动');
+      loadTunnel();
+    } catch (error) {
       toast(error.message, true);
     }
   }
@@ -3948,8 +4259,9 @@
     $('tunnel-save').onclick = saveTunnel;
     $('tunnel-start').onclick = startTunnel;
     $('tunnel-stop').onclick = stopTunnel;
-    $('tunnel-load').onclick = loadRemote;
     $('tunnel-create').onclick = createTunnel;
+    bindTunnelTabs();
+    bindTunnelSettings();
     // 0.5.4：备份与回档抽屉
     $('backups-close').onclick = closeBackups;
     $('backups-refresh').onclick = function () {

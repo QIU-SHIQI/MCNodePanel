@@ -35,11 +35,36 @@ pub struct Settings {
     pub token: String,
     pub tunnel: String,
     pub autostart: bool,
+    /// 已启用的隧道 ID 子集。`None` = 旧配置没这个字段，按「全部启用」处理；
+    /// `Some([])` = 用户把开关全关了（不能再用「空 = 全部」的兜底，否则会自己打开）。
+    pub enabled: Option<Vec<String>>,
 }
 
 impl Settings {
     pub fn ready(&self) -> bool {
         !self.token.trim().is_empty() && !self.tunnel.trim().is_empty()
+    }
+
+    /// 全部隧道 ID（按保存顺序）。
+    pub fn all_ids(&self) -> Vec<String> {
+        self.tunnel
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// 当前启用（开关打开）的隧道 ID。旧配置没有 enabled 字段时等于全部。
+    pub fn active_ids(&self) -> Vec<String> {
+        let all = self.all_ids();
+        match &self.enabled {
+            Some(list) => all
+                .into_iter()
+                .filter(|id| list.iter().any(|item| item == id))
+                .collect(),
+            None => all,
+        }
     }
 
     /// 面板展示用：不暴露完整密钥，只给前 4 / 后 4 位。
@@ -87,6 +112,14 @@ pub fn load(root: &Path) -> Settings {
             .and_then(Json::as_str)
             .unwrap_or_default()
             .to_owned(),
+        enabled: value.get("enabled").and_then(Json::as_array).map(|items| {
+            items
+                .iter()
+                .filter_map(Json::as_str)
+                .map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty())
+                .collect::<Vec<String>>()
+        }),
         // 0.6.0：缺省即「随 App 启动」。旧配置没写这个字段时也要能自启，
         // 只有用户在面板里显式取消勾选才会写 false。
         autostart: value
@@ -104,6 +137,7 @@ pub fn save(
     tunnel: Option<&str>,
     autostart: Option<bool>,
     clear_token: bool,
+    enabled: Option<Vec<String>>,
 ) -> Result<Settings, String> {
     let mut settings = load(root);
     if clear_token {
@@ -146,10 +180,27 @@ pub fn save(
         // 没显式传值时，只要凭据齐了就默认跟着 App 一起起。
         settings.autostart = true;
     }
+    // 启用的隧道必须是「已保存的隧道 ID」子集，顺序跟着 tunnel 走。
+    // None = 没传 / 旧配置，保持原样（None 本身表示「全部启用」）。
+    let all = settings.all_ids();
+    let keep_order = |list: &[String]| -> Vec<String> {
+        all.iter()
+            .filter(|id| list.iter().any(|item| item.trim() == id.as_str()))
+            .cloned()
+            .collect()
+    };
+    settings.enabled = match enabled {
+        Some(list) => Some(keep_order(&list)),
+        None => settings.enabled.as_ref().map(|list| keep_order(list)),
+    };
     let body = crate::json! {
         "token" => settings.token.clone(),
         "tunnel" => settings.tunnel.clone(),
         "autostart" => settings.autostart,
+        "enabled" => match &settings.enabled {
+            Some(list) => Json::Arr(list.iter().cloned().map(Json::Str).collect()),
+            None => Json::Null,
+        },
         "frpc_version" => FRPC_VERSION,
     };
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
@@ -190,8 +241,32 @@ pub fn resolve_binary(root: &Path) -> Option<PathBuf> {
 
 /* ---------------- 运行时状态 ---------------- */
 
+/// 一行穿透日志：带时间戳与级别，面板按官方 App 的样式渲染（12:04:04 I Tunnel/xxx ...）。
+#[derive(Clone)]
+pub struct LogLine {
+    pub seq: u64,
+    pub ts: u64,
+    pub level: &'static str,
+    pub text: String,
+}
+
+fn level_of(text: &str) -> &'static str {
+    let lower = text.to_lowercase();
+    if lower.contains("error")
+        || lower.contains("failed")
+        || text.contains("失败")
+        || text.contains("错误")
+    {
+        "E"
+    } else if lower.contains("warn") || text.contains("警告") || text.contains("超时") {
+        "W"
+    } else {
+        "I"
+    }
+}
+
 struct Shared {
-    lines: VecDeque<(u64, String)>,
+    lines: VecDeque<LogLine>,
     seq: u64,
     address: Option<String>,
     connected: bool,
@@ -219,7 +294,13 @@ impl Shared {
         if text.contains("启动失败") || text.contains("连接失败") || text.contains("login failed") {
             self.connected = false;
         }
-        self.lines.push_back((self.seq, text));
+        let level = level_of(&text);
+        self.lines.push_back(LogLine {
+            seq: self.seq,
+            ts: now_secs(),
+            level,
+            text,
+        });
         while self.lines.len() > CAPACITY {
             self.lines.pop_front();
         }
@@ -343,12 +424,24 @@ pub fn start(root: &Path) -> Result<String, String> {
     if !settings.ready() {
         return Err("还没填访问密钥或隧道 ID，请先在「内网穿透」里保存配置".into());
     }
+    let ids = settings.active_ids();
+    if ids.is_empty() {
+        return Err("没有打开任何隧道开关，先把要用的隧道打开".into());
+    }
+    let id_list = ids.join(",");
     if let Ok(mut guard) = RUNTIME.lock() {
         if let Some(runtime) = guard.as_mut() {
             if runtime.child.try_wait().ok().flatten().is_none() {
-                return Ok(format!("frpc 已在运行（pid {}）", runtime.pid));
+                if runtime.tunnel == id_list {
+                    return Ok(format!("frpc 已在运行（pid {}）", runtime.pid));
+                }
+                // 启用集合变了：先停掉旧进程，按新集合重起。
+                let _ = runtime.child.kill();
+                let _ = runtime.child.wait();
+                *guard = None;
+            } else {
+                *guard = None;
             }
-            *guard = None;
         }
     }
     let binary = resolve_binary(root)
@@ -363,13 +456,13 @@ pub fn start(root: &Path) -> Result<String, String> {
     {
         let mut head = buffer.lock().map_err(|_| "日志缓冲已损坏")?;
         head.push(format!("准备启动 natfrp frpc {FRPC_VERSION}：{}", binary.display()));
-        head.push(format!("隧道 ID {}，密钥 {}", settings.tunnel, settings.token_hint()));
+        head.push(format!("隧道 ID {}，密钥 {}", id_list, settings.token_hint()));
         head.push("连接中…".to_owned());
     }
     let mut command = Command::new(&binary);
     command
         .arg("-f")
-        .arg(format!("{}:{}", settings.token, settings.tunnel))
+        .arg(format!("{}:{}", settings.token, id_list))
         .env("HOME", root)
         .current_dir(root)
         .stdin(Stdio::null())
@@ -396,7 +489,7 @@ pub fn start(root: &Path) -> Result<String, String> {
             tunnel: settings.tunnel.clone(),
         });
     }
-    Ok(format!("frpc 已启动（pid {pid}），隧道 {}", settings.tunnel))
+    Ok(format!("frpc 已启动（pid {pid}），隧道 {id_list}"))
 }
 
 pub fn stop() -> Result<String, String> {
@@ -421,6 +514,76 @@ pub fn stop() -> Result<String, String> {
     Ok(text)
 }
 
+/// frpc 当前是否还在跑（顺手回收已退出的进程）。
+pub fn is_running() -> bool {
+    if let Ok(mut guard) = RUNTIME.lock() {
+        if let Some(runtime) = guard.as_mut() {
+            match runtime.child.try_wait() {
+                Ok(Some(status)) => {
+                    *guard = None;
+                    let text = format!("frpc 已退出（{}）", describe(status));
+                    if let Ok(mut shared) = buffer().lock() {
+                        shared.connected = false;
+                        shared.push(text.clone());
+                    }
+                    record_exit(text);
+                    return false;
+                }
+                Ok(None) => return true,
+                Err(_) => return true,
+            }
+        }
+    }
+    false
+}
+
+/// 单条隧道的开关：改启用集合后立刻生效。
+/// - 打开：写进 enabled；frpc 没跑就启动，在跑就按新集合重启（让这条隧道真正连上）；
+/// - 关闭：从 enabled 移除；还剩别的隧道就重启，一条不剩就整体停掉。
+pub fn toggle(root: &Path, id: &str, on: bool) -> Result<String, String> {
+    let id = id.trim().to_owned();
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return Err("隧道 ID 只能是数字".into());
+    }
+    let settings = load(root);
+    let all = settings.all_ids();
+    if !all.contains(&id) {
+        return Err(format!("隧道 #{id} 不在已保存的隧道 ID 里，先在设置里把它加进去"));
+    }
+    let mut list = settings.active_ids();
+    if on {
+        if !list.contains(&id) {
+            list.push(id.clone());
+        }
+    } else {
+        list.retain(|item| item != &id);
+    }
+    let note = if on {
+        format!("已启用隧道 #{id}")
+    } else {
+        format!("已停用隧道 #{id}")
+    };
+    save(root, None, None, None, false, Some(list.clone()))?;
+
+    let was_running = is_running();
+    if list.is_empty() {
+        if was_running {
+            let _ = stop();
+        }
+        return Ok(format!("{note}；已没有启用的隧道，frpc 已停止"));
+    }
+    if was_running {
+        let _ = stop();
+    }
+    if on || was_running {
+        match start(root) {
+            Ok(started) => return Ok(format!("{note}；{started}")),
+            Err(error) => return Err(format!("{note}，但 frpc 启动失败：{error}")),
+        }
+    }
+    Ok(note)
+}
+
 /// 节点启动时按配置自动拉起；失败只写 stderr，不阻断面板。
 ///
 /// 0.6.0：手机刚开机时常常还没拿到网络，一次失败就再也不起会很坑。
@@ -428,7 +591,7 @@ pub fn stop() -> Result<String, String> {
 /// 一旦成功就退出重试。
 pub fn autostart(root: &Path) {
     let settings = load(root);
-    if !settings.autostart || !settings.ready() {
+    if !settings.autostart || !settings.ready() || settings.active_ids().is_empty() {
         return;
     }
     let root = root.to_path_buf();
@@ -512,8 +675,13 @@ pub fn status(root: &Path, ports: &[(String, u16)]) -> Json {
                     .rev()
                     .take(30)
                     .rev()
-                    .map(|(seq, text)| {
-                        crate::json! { "seq" => *seq, "text" => text.clone() }
+                    .map(|row| {
+                        crate::json! {
+                            "seq" => row.seq,
+                            "ts" => row.ts,
+                            "level" => row.level,
+                            "text" => row.text.clone(),
+                        }
                     })
                     .collect()
             })
@@ -541,6 +709,8 @@ pub fn status(root: &Path, ports: &[(String, u16)]) -> Json {
         "uptime" => uptime,
         "address" => address.unwrap_or_default(),
         "tunnel" => tunnel,
+        "ids" => Json::Arr(settings.all_ids().into_iter().map(Json::Str).collect()),
+        "enabled" => Json::Arr(settings.active_ids().into_iter().map(Json::Str).collect()),
         "autostart" => settings.autostart,
         "has_token" => !settings.token.is_empty(),
         "token_hint" => settings.token_hint(),
@@ -566,8 +736,15 @@ pub fn log(since: u64) -> Json {
         Ok(g) => (
             g.lines
                 .iter()
-                .filter(|(seq, _)| *seq > since)
-                .map(|(seq, text)| crate::json! { "seq" => *seq, "text" => text.clone() })
+                .filter(|row| row.seq > since)
+                .map(|row| {
+                    crate::json! {
+                        "seq" => row.seq,
+                        "ts" => row.ts,
+                        "level" => row.level,
+                        "text" => row.text.clone(),
+                    }
+                })
                 .collect::<Vec<Json>>(),
             g.seq,
             g.address.clone().unwrap_or_default(),

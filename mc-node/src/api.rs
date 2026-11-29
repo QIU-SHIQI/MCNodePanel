@@ -188,16 +188,46 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
                 .get("clear_token")
                 .and_then(Json::as_bool)
                 .unwrap_or(false);
-            match crate::tunnel::save(&state.root, token, tunnel, autostart, clear_token) {
+            // 0.6.1：隧道开关集合，数组里是隧道 ID 字符串。
+            let enabled = body.get("enabled").and_then(Json::as_array).map(|items| {
+                items
+                    .iter()
+                    .filter_map(Json::as_str)
+                    .map(str::to_owned)
+                    .collect::<Vec<String>>()
+            });
+            match crate::tunnel::save(&state.root, token, tunnel, autostart, clear_token, enabled)
+            {
                 Ok(settings) => Response::json(
                     200,
                     &crate::json! {
                         "ok" => true,
                         "configured" => settings.ready(),
                         "autostart" => settings.autostart,
+                        "has_token" => !settings.token.is_empty(),
+                        "tunnel" => settings.tunnel.clone(),
+                        "enabled" => Json::Arr(settings.active_ids().into_iter().map(Json::Str).collect()),
                     },
                 ),
                 Err(error) => Response::error(400, &error),
+            }
+        }
+
+        // 0.6.1：单条隧道开关（对应官方 App 隧道列表里的那个 switch）。
+        ["api", "tunnel", "toggle"] if request.method == "POST" => {
+            let body = match json::parse(&request.body) {
+                Ok(value) => value,
+                Err(error) => return Response::error(400, &format!("请求格式错误: {error}")),
+            };
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            let id = body.get("id").and_then(Json::as_str).unwrap_or("");
+            let on = body.get("on").and_then(Json::as_bool).unwrap_or(false);
+            match crate::tunnel::toggle(&state.root, id, on) {
+                Ok(note) => Response::json(200, &crate::json! { "ok" => true, "note" => note }),
+                Err(error) => Response::error(409, &error),
             }
         }
 

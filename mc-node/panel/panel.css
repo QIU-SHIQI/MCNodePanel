@@ -1991,3 +1991,174 @@ button:disabled {
   font-size: 11px;
   word-break: break-all;
 }
+
+/* ===== 0.6.1 内网穿透：隧道 / 日志 / 设置 三标签（对齐官方 SakuraFrp App） ===== */
+.tp-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 14px 0;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.tp-tab {
+  flex: 1;
+  padding: 9px 6px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  cursor: pointer;
+}
+.tp-tab.on {
+  color: var(--brand);
+  border-bottom-color: var(--brand);
+  font-weight: 600;
+}
+.tp-pane.hidden {
+  display: none;
+}
+
+.tunnel-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 10px 0;
+}
+.tunnel-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-soft);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tunnel-card.on {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 1px var(--brand) inset;
+}
+.tc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tc-name {
+  font-weight: 600;
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tc-note,
+.tc-meta,
+.tc-addr {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tc-addr {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text);
+}
+.tc-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+.tc-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.tc-tag.live {
+  color: #fff;
+  background: var(--brand);
+  border-color: var(--brand);
+}
+
+/* 设置页的行 */
+.tp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 2px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.tp-row:last-child {
+  border-bottom: 0;
+}
+.tp-row-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.tp-ico {
+  width: 18px;
+  text-align: center;
+  opacity: 0.8;
+}
+.tp-row .muted {
+  font-size: 12px;
+  text-align: right;
+}
+
+/* 账号卡 */
+.tunnel-account {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-soft);
+  padding: 12px 14px;
+  margin: 10px 0 4px;
+}
+.tunnel-account .ta-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+}
+.tunnel-account .ta-sub {
+  font-size: 12px;
+  margin-top: 4px;
+}
+.ta-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--brand);
+  color: #fff;
+}
+
+/* 日志条 */
+.tunnel-log-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  font-size: 12px;
+}
+.tunnel-log-bar .ghost {
+  margin-left: auto;
+}
+.tunnel-log .lv-E {
+  color: #e5484d;
+}
+.tunnel-log .lv-W {
+  color: #d97706;
+}
+.tunnel-log .lv-I {
+  color: var(--muted);
+}
+.tunnel-log .ts {
+  opacity: 0.75;
+}
