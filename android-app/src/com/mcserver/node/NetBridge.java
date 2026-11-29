@@ -35,7 +35,9 @@ public final class NetBridge {
         "githubusercontent.com", "amazonaws.com", "akamaized.net",
         // 0.5.7：官方 server.jar 在部分网络下 TLS 被重置，允许走 BMCLAPI 镜像；
         // 落盘前仍用 Mojang 官方 version_manifest 的 SHA-1 校验，来源可验证。
-        "bangbang93.com"
+        "bangbang93.com",
+        // 0.5.8：natfrp 开放 API（隧道列表 / 节点 / 新建隧道），Bearer 鉴权。
+        "natfrp.com"
     };
 
     private static ServerSocket server;
@@ -168,6 +170,28 @@ public final class NetBridge {
                 return;
             }
             HttpURLConnection conn = open(remote, 15000, 60000);
+            // 0.5.8：带鉴权的 JSON 接口（natfrp v4）。method=POST 时 body 走表单编码，
+            // 键值都已由节点侧 percent-encode 过，这里原样发出去即可。
+            String method = query.getOrDefault("method", "GET").toUpperCase();
+            if (!"POST".equals(method)) {
+                method = "GET";
+            }
+            conn.setRequestMethod(method);
+            String auth = query.get("auth");
+            if (auth != null && !auth.isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + auth);
+            }
+            String body = query.get("body");
+            if ("POST".equals(method)) {
+                byte[] payload = (body == null ? "" : body).getBytes("UTF-8");
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type",
+                        "application/x-www-form-urlencoded; charset=utf-8");
+                conn.setFixedLengthStreamingMode(payload.length);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(payload);
+                }
+            }
             int code = conn.getResponseCode();
             InputStream stream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
             byte[] bytes = readAll(stream == null ? new java.io.ByteArrayInputStream(new byte[0]) : stream);

@@ -559,3 +559,159 @@ pub fn log(since: u64) -> Json {
         "running" => running,
     }
 }
+
+/* ---------------- natfrp 开放 API v4（登录后建隧道） ---------------- */
+//
+// 契约：https://api.natfrp.com/docs/openapi.yaml（API 4.1.0）
+//   鉴权 Authorization: Bearer <访问密钥>
+//   GET  /user/info   账号与流量
+//   GET  /tunnels     隧道列表
+//   GET  /nodes       节点表 {nodeId: {name, band, flag, ...}}
+//   POST /tunnels     新建隧道（表单）
+// 这里只用访问密钥，不接受账号密码——密钥本来就是 natfrp 给程序用的凭据。
+
+const API_BASE: &str = "https://api.natfrp.com/v4";
+/// /nodes 的 flag 位。
+const NODE_ALLOW_CREATE: u64 = 1 << 2;
+const NODE_MAINLAND: u64 = 1 << 3;
+const NODE_OFFLINE: u64 = 1 << 9;
+
+/// 读取账号、隧道列表、可创建节点。任何一项失败都不整体失败，各自带 error。
+pub fn remote(root: &Path) -> Json {
+    let settings = load(root);
+    let token = settings.token.trim().to_owned();
+    if token.is_empty() {
+        return crate::json! {
+            "ok" => false,
+            "error" => "还没有保存访问密钥，先在上面填写并保存",
+        };
+    }
+    let mut errors: Vec<String> = Vec::new();
+
+    let user = match crate::net::fetch_json_authed(&format!("{API_BASE}/user/info"), &token, 20) {
+        Ok(value) => value,
+        Err(error) => {
+            errors.push(format!("账号信息：{error}"));
+            Json::Null
+        }
+    };
+
+    let tunnels: Vec<Json> = match crate::net::fetch_json_authed(&format!("{API_BASE}/tunnels"), &token, 20) {
+        Ok(value) => value
+            .as_array()
+            .map(|items| items.to_vec())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|item| {
+                let online = item.get("online").and_then(Json::as_bool).unwrap_or(false)
+                    || item.get("status").and_then(Json::as_u64).map(|s| s == 1).unwrap_or(false);
+                crate::json! {
+                    "id" => item.get("id").and_then(Json::as_u64).unwrap_or(0) as u64,
+                    "name" => item.get("name").and_then(Json::as_str).unwrap_or_default(),
+                    "type" => item.get("type").and_then(Json::as_str).unwrap_or_default(),
+                    "node" => item.get("node").and_then(Json::as_u64).unwrap_or(0) as u64,
+                    "online" => online,
+                    "local_ip" => item.get("local_ip").and_then(Json::as_str).unwrap_or("127.0.0.1"),
+                    "local_port" => item.get("local_port").and_then(Json::as_u64).unwrap_or(0) as u64,
+                    "remote" => item.get("remote").and_then(Json::as_str).unwrap_or_default(),
+                    "note" => item.get("note").and_then(Json::as_str).unwrap_or_default(),
+                }
+            })
+            .collect(),
+        Err(error) => {
+            errors.push(format!("隧道列表：{error}"));
+            Vec::new()
+        }
+    };
+
+    let mut nodes: Vec<Json> = Vec::new();
+    match crate::net::fetch_json_authed(&format!("{API_BASE}/nodes"), &token, 20) {
+        Ok(Json::Obj(map)) => {
+            for (id, node) in map.iter() {
+                let flag = node.get("flag").and_then(Json::as_u64).unwrap_or(0);
+                let offline = flag & NODE_OFFLINE != 0;
+                let allow = flag & NODE_ALLOW_CREATE != 0 && !offline;
+                nodes.push(crate::json! {
+                    "id" => id.parse::<u64>().unwrap_or(0) as u64,
+                    "name" => node.get("name").and_then(Json::as_str).unwrap_or(id),
+                    "band" => node.get("band").and_then(Json::as_u64).unwrap_or(0) as u64,
+                    "flag" => flag,
+                    "allow_create" => allow,
+                    "offline" => offline,
+                    "mainland" => flag & NODE_MAINLAND != 0,
+                });
+            }
+            // 能建隧道的排前面，其余按 id 稳定排序
+            nodes.sort_by(|a, b| {
+                let a_ok = a.get("allow_create").and_then(Json::as_bool).unwrap_or(false);
+                let b_ok = b.get("allow_create").and_then(Json::as_bool).unwrap_or(false);
+                b_ok.cmp(&a_ok).then_with(|| {
+                    let a_id = a.get("id").and_then(Json::as_u64).unwrap_or(0);
+                    let b_id = b.get("id").and_then(Json::as_u64).unwrap_or(0);
+                    a_id.cmp(&b_id)
+                })
+            });
+        }
+        Ok(_) => errors.push("节点列表：返回格式不是对象".to_owned()),
+        Err(error) => errors.push(format!("节点列表：{error}")),
+    }
+
+    crate::json! {
+        "ok" => errors.is_empty(),
+        "error" => errors.join("；"),
+        "user" => crate::json! {
+            "id" => user.get("id").and_then(Json::as_u64).unwrap_or(0) as u64,
+            "name" => user.get("name").and_then(Json::as_str).unwrap_or_default(),
+            "realname" => user.get("realname").and_then(Json::as_bool).unwrap_or(false),
+            "group" => user.get("group").and_then(Json::as_str).unwrap_or_default(),
+            "tunnel_quota" => user.get("tunnels").and_then(Json::as_u64).unwrap_or(0) as u64,
+            "traffic_today" => user.get("traffic").and_then(Json::as_array).and_then(|t| t.first()).and_then(Json::as_u64).unwrap_or(0),
+            "traffic_left" => user.get("traffic").and_then(Json::as_array).and_then(|t| t.get(1)).and_then(Json::as_u64).unwrap_or(0),
+        },
+        "tunnels" => Json::Arr(tunnels),
+        "nodes" => Json::Arr(nodes),
+    }
+}
+
+/// 新建一条 TCP 隧道，返回新隧道 ID（数字字符串）。
+pub fn create_remote(root: &Path, name: &str, node: &str, port: u16) -> Result<String, String> {
+    let settings = load(root);
+    let token = settings.token.trim().to_owned();
+    if token.is_empty() {
+        return Err("还没有保存访问密钥".into());
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("隧道名称不能为空".into());
+    }
+    if name.chars().count() > 32 {
+        return Err("隧道名称最多 32 个字符".into());
+    }
+    let node = node.trim();
+    if node.is_empty() || !node.chars().all(|c| c.is_ascii_digit()) {
+        return Err("请选择节点".into());
+    }
+    if port < 1 {
+        return Err("本地端口无效".into());
+    }
+    let note = format!("MC Node 自动创建 · 本地 {port}");
+    let result = crate::net::post_form_authed(
+        &format!("{API_BASE}/tunnels"),
+        &token,
+        &[
+            ("name", name.to_owned()),
+            ("type", "tcp".to_owned()),
+            ("node", node.to_owned()),
+            ("local_ip", "127.0.0.1".to_owned()),
+            ("local_port", port.to_string()),
+            ("note", note),
+        ],
+        30,
+    )?;
+    let id = result
+        .get("id")
+        .and_then(Json::as_u64)
+        .map(|value| value.to_string())
+        .ok_or_else(|| "接口没有返回隧道 ID（可能创建失败）".to_owned())?;
+    Ok(id)
+}

@@ -2925,6 +2925,9 @@
     tunnelSeq = 0;
     $('tunnel-log').textContent = '';
     loadTunnel();
+    if (!remoteLoaded) {
+      loadRemote();
+    }
     if (tunnelTimer) {
       window.clearInterval(tunnelTimer);
     }
@@ -3067,6 +3070,141 @@
       toast(data.note || 'frpc 已启动');
       loadTunnel();
     } catch (error) {
+      toast(error.message, true);
+    }
+  }
+
+  /* ---- 0.5.8：用访问密钥读 natfrp 账号 / 隧道 / 节点，并直接建隧道 ---- */
+
+  var remoteNodes = [];
+  var remoteLoaded = false;
+
+  async function loadRemote() {
+    var hint = $('tunnel-remote-hint');
+    hint.textContent = '读取中…';
+    try {
+      var data = await api('GET', '/api/tunnel/remote');
+      remoteLoaded = true;
+      renderRemote(data);
+    } catch (error) {
+      hint.textContent = error.message;
+    }
+  }
+
+  function renderRemote(data) {
+    data = data || {};
+    var user = data.user || {};
+    var hint = $('tunnel-remote-hint');
+    if (data.error && !user.name) {
+      hint.textContent = data.error;
+    } else {
+      hint.textContent = (user.name || '已登录')
+        + (user.realname ? '' : ' · 未实名')
+        + ' · 今日 ' + fmtBytes(user.traffic_today)
+        + ' · 剩余 ' + fmtBytes(user.traffic_left)
+        + (user.tunnel_quota ? ' · 隧道上限 ' + user.tunnel_quota : '');
+    }
+
+    var list = $('tunnel-remote-list');
+    list.innerHTML = '';
+    var tunnels = data.tunnels || [];
+    if (!tunnels.length) {
+      var empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = data.error
+        ? '隧道列表读取失败：' + data.error
+        : '这个账号还没有隧道，用下面的表单建一条';
+      list.appendChild(empty);
+    }
+    tunnels.forEach(function (item) {
+      // 全部用 textContent 拼，隧道名来自远端，不进 innerHTML
+      var row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'tunnel-item' + (item.online ? ' on' : '');
+      var name = document.createElement('span');
+      name.className = 'tunnel-item-name';
+      name.textContent = (item.name || '未命名') + ' · #' + item.id;
+      var meta = document.createElement('span');
+      meta.className = 'tunnel-item-meta';
+      meta.textContent = (item.type || 'tcp')
+        + ' · 本地 ' + (item.local_ip || '127.0.0.1') + ':' + item.local_port
+        + (item.remote ? ' · 远程 ' + item.remote : '')
+        + (item.online ? ' · 在线' : '');
+      row.appendChild(name);
+      row.appendChild(meta);
+      row.onclick = function () {
+        useTunnel(item);
+      };
+      list.appendChild(row);
+    });
+
+    var select = $('tunnel-new-node');
+    select.innerHTML = '';
+    remoteNodes = (data.nodes || []).filter(function (node) {
+      return node.allow_create;
+    });
+    if (!remoteNodes.length) {
+      var option = document.createElement('option');
+      option.value = '';
+      option.textContent = '没有可建隧道的节点（可能需要实名认证）';
+      select.appendChild(option);
+    }
+    remoteNodes.forEach(function (node) {
+      var item = document.createElement('option');
+      item.value = String(node.id);
+      item.textContent = node.name
+        + (node.mainland ? ' · 国内' : ' · 海外')
+        + (node.band ? ' · ' + node.band + ' Mbps' : '');
+      select.appendChild(item);
+    });
+
+    var ports = tunnelLast.ports || [];
+    if (!$('tunnel-new-name').value) {
+      $('tunnel-new-name').value = ports.length ? ports[0].name : 'MC Node 隧道';
+    }
+    if (!$('tunnel-new-port').value && ports.length) {
+      $('tunnel-new-port').value = ports[0].port;
+    }
+  }
+
+  async function useTunnel(item) {
+    $('tunnel-id').value = String(item.id);
+    try {
+      await api('POST', '/api/tunnel/config', { tunnel: String(item.id) });
+      toast('已选用隧道 #' + item.id + '，点「启动」');
+      loadTunnel();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+
+  async function createTunnel() {
+    var name = $('tunnel-new-name').value.trim();
+    var node = $('tunnel-new-node').value;
+    var port = Number($('tunnel-new-port').value) || 0;
+    if (!node) {
+      toast('先在节点下拉里选一个节点', true);
+      return;
+    }
+    if (!port) {
+      toast('本地端口不能为空', true);
+      return;
+    }
+    $('tunnel-create-hint').textContent = '创建中…';
+    try {
+      var data = await api('POST', '/api/tunnel/remote/create', {
+        name: name,
+        node: node,
+        port: port
+      });
+      $('tunnel-create-hint').textContent = '已创建 #' + data.id;
+      $('tunnel-id').value = String(data.id);
+      await api('POST', '/api/tunnel/config', { tunnel: String(data.id) });
+      toast('隧道 #' + data.id + ' 已创建并填入，点「启动」');
+      loadTunnel();
+      loadRemote();
+    } catch (error) {
+      $('tunnel-create-hint').textContent = '';
       toast(error.message, true);
     }
   }
@@ -3805,6 +3943,8 @@
     $('tunnel-save').onclick = saveTunnel;
     $('tunnel-start').onclick = startTunnel;
     $('tunnel-stop').onclick = stopTunnel;
+    $('tunnel-load').onclick = loadRemote;
+    $('tunnel-create').onclick = createTunnel;
     // 0.5.4：备份与回档抽屉
     $('backups-close').onclick = closeBackups;
     $('backups-refresh').onclick = function () {

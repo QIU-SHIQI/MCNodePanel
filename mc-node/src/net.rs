@@ -139,6 +139,55 @@ pub fn fetch_json(url: &str, timeout_secs: u64) -> Result<Json, String> {
     json::parse(text.trim()).map_err(|e| format!("解析 {url} 的 JSON 失败：{e}"))
 }
 
+/// 带 Bearer 鉴权的 GET（natfrp v4 这类接口）。
+/// 注意：token 只放在本地回环的查询串里，不出网、不写日志。
+pub fn fetch_json_authed(url: &str, token: &str, timeout_secs: u64) -> Result<Json, String> {
+    let query = format!(
+        "/json?url={}&auth={}",
+        percent_encode(url),
+        percent_encode(token)
+    );
+    let (status, body) = bridge_get(&query, Duration::from_secs(timeout_secs))?;
+    finish_json(url, status, &body)
+}
+
+/// 带 Bearer 鉴权的表单 POST（`application/x-www-form-urlencoded`）。
+pub fn post_form_authed(
+    url: &str,
+    token: &str,
+    pairs: &[(&str, String)],
+    timeout_secs: u64,
+) -> Result<Json, String> {
+    let body = pairs
+        .iter()
+        .map(|(key, value)| format!("{}={}", percent_encode(key), percent_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let query = format!(
+        "/json?url={}&auth={}&method=POST&body={}",
+        percent_encode(url),
+        percent_encode(token),
+        percent_encode(&body)
+    );
+    let (status, response) = bridge_get(&query, Duration::from_secs(timeout_secs))?;
+    finish_json(url, status, &response)
+}
+
+/// 统一处理「非 2xx 取 msg」与 JSON 解析。
+fn finish_json(url: &str, status: u16, body: &str) -> Result<Json, String> {
+    if !(200..300).contains(&status) {
+        let value = json::parse(body.trim()).unwrap_or(Json::Null);
+        let message = value
+            .get("msg")
+            .and_then(Json::as_str)
+            .or_else(|| value.get("message").and_then(Json::as_str))
+            .map(str::to_owned)
+            .unwrap_or_else(|| body.trim().chars().take(160).collect());
+        return Err(format!("接口返回 HTTP {status}：{message}"));
+    }
+    json::parse(body.trim()).map_err(|error| format!("解析 {url} 的 JSON 失败：{error}"))
+}
+
 /// 下载远端文件到本机绝对路径（必须由 App 限制在私有目录内）。
 /// `resume_start` 大于 0 时通知桥从该偏移续传（HTTP Range）。
 pub fn fetch_file_at(url: &str, dest: &Path, timeout_secs: u64, resume_start: u64) -> Result<u64, String> {

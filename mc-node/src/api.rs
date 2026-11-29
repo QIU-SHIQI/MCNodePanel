@@ -139,6 +139,39 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
             Response::json(200, &crate::tunnel::log(since))
         }
 
+        // 0.5.8：用访问密钥拉 natfrp 账号 / 隧道 / 节点，面板里直接建隧道。
+        ["api", "tunnel", "remote"] if request.method == "GET" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            Response::json(200, &crate::tunnel::remote(&state.root))
+        }
+
+        ["api", "tunnel", "remote", "create"] if request.method == "POST" => {
+            let body = match json::parse(&request.body) {
+                Ok(value) => value,
+                Err(error) => return Response::error(400, &format!("请求格式错误: {error}")),
+            };
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            let name = body.get("name").and_then(Json::as_str).unwrap_or("MC Node 隧道");
+            let node = body.get("node").and_then(Json::as_str).unwrap_or("");
+            let port = body.get("port").and_then(Json::as_u64).unwrap_or(0);
+            if port == 0 || port > 65535 {
+                return Response::error(400, "本地端口必须在 1-65535 之间");
+            }
+            match crate::tunnel::create_remote(&state.root, name, node, port as u16) {
+                Ok(id) => Response::json(
+                    201,
+                    &crate::json! { "ok" => true, "id" => id },
+                ),
+                Err(error) => Response::error(400, &error),
+            }
+        }
+
         ["api", "tunnel", "config"] if request.method == "POST" => {
             let body = match json::parse(&request.body) {
                 Ok(value) => value,
