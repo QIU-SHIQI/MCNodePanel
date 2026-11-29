@@ -37,8 +37,8 @@ public class NodeService extends Service {
     private void createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
-                    CHANNEL, "MC Node", NotificationManager.IMPORTANCE_LOW);
-            channel.setDescription("MC Node 节点面板与服务端运行状态");
+                    CHANNEL, "MC Node 面板", NotificationManager.IMPORTANCE_LOW);
+            channel.setDescription("MC Node 面板：节点与服务端运行状态");
             NotificationManager manager =
                     (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (manager != null) {
@@ -56,7 +56,7 @@ public class NodeService extends Service {
                 : new Notification.Builder(this);
         return builder
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle("MC Node")
+                .setContentTitle("MC Node 面板")
                 .setContentText("节点面板常驻，控制台保持在线")
                 .setContentIntent(pending)
                 .setOngoing(true)

@@ -23,13 +23,13 @@ APK 不含任何 Mojang 代码与资源，需要你自己合法准备 26.3 游�
 
 | 项目 | 值 |
 |---|---|
-| 文件 | `mc-node-0.5.8.apk` |
-| 版本 | 0.5.8（versionCode 30） |
+| 文件 | `mc-node-0.5.9.apk` |
+| 版本 | 0.5.9（versionCode 31） |
 | 大小 | 512,338,855 字节（约 489 MiB，含内置 frpc） |
-| SHA-256 | `2ad53abf5f40e83bfffff946652b34a50c13243a9ba8d0166e973df3da92abbf` |
+| SHA-256 | `85e7c83d426962bf2b3353910b2fe4d2355a301fb0e2ec77d6813c4cdb367ac7` |
 | 最低系统 | Android 8.0（API 26），arm64-v8a |
 
-安装前请核对哈希：`sha256sum mc-node-0.5.8.apk`。这是自签名构建，与历史版本同签名，可直接覆盖升级。
+安装前请核对哈希：`sha256sum mc-node-0.5.9.apk`。这是自签名构建，与历史版本同签名，可直接覆盖升级。
 
 ## 一、架构
 
@@ -1201,6 +1201,25 @@ POST https://api.natfrp.com/v4/tunnels       新建隧道（表单）
 - 节点可用性只看 `ALLOW_CREATE` / `OFFLINE` 两个 flag，没有做实时负载排序；
 - 账号需要实名认证才能建隧道，面板会显示「未实名」提示；
 - 版本 `0.5.8` / `versionCode 30`；仍未上真机。
+
+## 六·二十、0.5.9：应用名改为「MC Node 面板」
+
+桌面图标与系统任务列表里原来的名字是 `MC Node · Rust 服务器`，跟面板里显示的 `MC Node 面板`
+不一致，看着像两个东西。这版统一成一个：
+
+| 位置 | 改前 | 改后 |
+|---|---|---|
+| 桌面图标 / 应用信息 | `MC Node · Rust 服务器`（`@string/app_name`） | `MC Node 面板` |
+| 通知渠道名 | `MC Node` | `MC Node 面板` |
+| 常驻通知标题 | `MC Node` | `MC Node 面板` |
+| 面板网页标题 / 顶栏 | `MC Node 面板` | 不变（本来就是） |
+
+只动了 `android-app/res/values/strings.xml`、两个 Java 里的通知文案，以及清单里的版本号；
+`versionName 0.5.9` / `versionCode 31`，与 0.5.8 同签名，可直接覆盖升级（原有实例、存档、
+隧道配置都不受影响，包名 `com.mcserver.node` 未变）。
+
+> 名字里带空格和中文按 UTF-8 存进 `resources.arsc`，`aapt2` 编译无障碍；桌面图标下如果被系统
+> 截断成「MC Node 面…」，那是启动器的显示宽度限制，不是打包问题。
 
 ## 九、许可证
 

@@ -1094,7 +1094,7 @@ public class MainActivity extends Activity {
     private void createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
-                    CHANNEL, "MC Node", NotificationManager.IMPORTANCE_LOW);
+                    CHANNEL, "MC Node 面板", NotificationManager.IMPORTANCE_LOW);
             NotificationManager manager =
                     (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager != null) {
@@ -1348,7 +1348,7 @@ public class MainActivity extends Activity {
                 : new Notification.Builder(this);
         Notification notification = builder
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle("MC Node")
+                .setContentTitle("MC Node 面板")
                 .setContentText("Rust Minecraft 26.3 节点运行中")
                 .setContentIntent(pending)
                 .setOngoing(true)
