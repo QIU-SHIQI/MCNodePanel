@@ -569,6 +569,7 @@
             <label>隧道名称<input id="tunnel-new-name" type="text" maxlength="32" placeholder="例如 生存服"></label>
             <label>节点<select id="tunnel-new-node"><option value="">先读取节点</option></select></label>
             <label>本地端口<input id="tunnel-new-port" type="number" min="1" max="65535" placeholder="25565"></label>
+            <div class="form-wide muted">公开游戏服务器只能选带「多线」的节点（natfrp 规定），否则可能被判定违规封号；小群熟人联机不受限。</div>
             <div class="form-wide tunnel-actions">
               <button id="tunnel-create" class="primary" type="button">创建并填入</button>
               <span id="tunnel-create-hint" class="muted"></span>

@@ -172,6 +172,23 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
             }
         }
 
+        // 0.6.2：删除隧道（远端 + 本地配置一起清）。
+        ["api", "tunnel", "remote", "delete"] if request.method == "POST" => {
+            let body = match json::parse(&request.body) {
+                Ok(value) => value,
+                Err(error) => return Response::error(400, &format!("请求格式错误: {error}")),
+            };
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            let id = body.get("id").and_then(Json::as_str).unwrap_or("");
+            match crate::tunnel::delete_remote(&state.root, id) {
+                Ok(note) => Response::json(200, &crate::json! { "ok" => true, "note" => note }),
+                Err(error) => Response::error(409, &error),
+            }
+        }
+
         ["api", "tunnel", "config"] if request.method == "POST" => {
             let body = match json::parse(&request.body) {
                 Ok(value) => value,

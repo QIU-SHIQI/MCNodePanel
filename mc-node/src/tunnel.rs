@@ -129,6 +129,32 @@ pub fn load(root: &Path) -> Settings {
     }
 }
 
+/// 把配置写回 `tunnel.json`（0600）。`save` 与「删除隧道」共用。
+fn store(root: &Path, settings: &Settings) -> Result<(), String> {
+    let body = crate::json! {
+        "token" => settings.token.clone(),
+        "tunnel" => settings.tunnel.clone(),
+        "autostart" => settings.autostart,
+        "enabled" => match &settings.enabled {
+            Some(list) => Json::Arr(list.iter().cloned().map(Json::Str).collect()),
+            None => Json::Null,
+        },
+        "frpc_version" => FRPC_VERSION,
+    };
+    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    std::fs::write(config_path(root), body.to_string_compact()).map_err(|e| e.to_string())?;
+    // 密钥落盘，权限收到 0600（Android 应用私有目录本身已隔离，这是第二层）。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(
+            config_path(root),
+            std::fs::Permissions::from_mode(0o600),
+        );
+    }
+    Ok(())
+}
+
 /// 保存配置。`token` 传 None 或空串表示「不改动已保存的密钥」——面板不回显密钥，
 /// 用户只想改隧道 ID 时不必重新粘贴；`clear_token` 才是显式清空。
 pub fn save(
@@ -193,27 +219,7 @@ pub fn save(
         Some(list) => Some(keep_order(&list)),
         None => settings.enabled.as_ref().map(|list| keep_order(list)),
     };
-    let body = crate::json! {
-        "token" => settings.token.clone(),
-        "tunnel" => settings.tunnel.clone(),
-        "autostart" => settings.autostart,
-        "enabled" => match &settings.enabled {
-            Some(list) => Json::Arr(list.iter().cloned().map(Json::Str).collect()),
-            None => Json::Null,
-        },
-        "frpc_version" => FRPC_VERSION,
-    };
-    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    std::fs::write(config_path(root), body.to_string_compact()).map_err(|e| e.to_string())?;
-    // 密钥落盘，权限收到 0600（Android 应用私有目录本身已隔离，这是第二层）。
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(
-            config_path(root),
-            std::fs::Permissions::from_mode(0o600),
-        );
-    }
+    store(root, &settings)?;
     Ok(settings)
 }
 
@@ -582,6 +588,75 @@ pub fn toggle(root: &Path, id: &str, on: bool) -> Result<String, String> {
         }
     }
     Ok(note)
+}
+
+/// 删除一条隧道：先调 natfrp `POST /tunnel/delete`，确认真的删掉了再从本地配置摘除。
+///
+/// 远端删除是不可恢复的（隧道 ID 会作废），所以顺序是「先远端、后本地」：
+/// 远端没删成功就不动本地配置，避免面板显示已删、网页上还在。
+pub fn delete_remote(root: &Path, id: &str) -> Result<String, String> {
+    let settings = load(root);
+    let token = settings.token.trim().to_owned();
+    if token.is_empty() {
+        return Err("还没有保存访问密钥，先登录再删除".into());
+    }
+    let id = id.trim().to_owned();
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return Err("隧道 ID 只能是数字".into());
+    }
+    let value = crate::net::post_form_authed(
+        &format!("{API_BASE}/tunnel/delete"),
+        &token,
+        &[("ids", id.clone())],
+        40,
+    )?;
+    let deleted: Vec<u64> = value
+        .get("deleted")
+        .and_then(Json::as_array)
+        .map(|items| items.iter().filter_map(Json::as_u64).collect())
+        .unwrap_or_default();
+    if !deleted.iter().any(|item| item.to_string() == id) {
+        let failed: Vec<u64> = value
+            .get("failed")
+            .and_then(Json::as_array)
+            .map(|items| items.iter().filter_map(Json::as_u64).collect())
+            .unwrap_or_default();
+        let hint = if failed.iter().any(|item| item.to_string() == id) {
+            "隧道已标记删除但 frpc 侧没踢下线，稍后会自己消失"
+        } else {
+            "natfrp 返回里没有这条隧道（可能被锁定、已删除或不属于该账号）"
+        };
+        return Err(hint.to_owned());
+    }
+
+    // 本地同步：从 tunnel / enabled 里摘掉这条 ID。
+    let rest_all: Vec<String> = settings.all_ids().into_iter().filter(|item| *item != id).collect();
+    let rest_active: Vec<String> = settings
+        .active_ids()
+        .into_iter()
+        .filter(|item| *item != id)
+        .collect();
+    let mut next = settings.clone();
+    next.tunnel = rest_all.join(",");
+    next.enabled = Some(rest_active.clone());
+    store(root, &next)?;
+
+    // 进程同步：刚才那条在跑的话要按新集合重起，一条不剩就停掉。
+    let was_running = is_running();
+    if was_running {
+        let _ = stop();
+        if !rest_active.is_empty() && next.ready() {
+            let _ = start(root);
+        }
+    }
+    let tail = if rest_active.is_empty() {
+        "本地已无其它启用隧道，frpc 已停止"
+    } else if was_running {
+        "已按剩余隧道重启 frpc"
+    } else {
+        "本地配置已同步"
+    };
+    Ok(format!("隧道 #{id} 已删除；{tail}"))
 }
 
 /// 节点启动时按配置自动拉起；失败只写 stderr，不阻断面板。

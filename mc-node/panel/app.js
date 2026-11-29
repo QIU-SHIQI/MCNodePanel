@@ -3143,14 +3143,26 @@
 
       var foot = document.createElement('div');
       foot.className = 'tc-foot';
+      var left = document.createElement('div');
+      left.className = 'tc-foot-left';
       var tag = document.createElement('span');
       tag.className = 'tc-tag' + (on ? ' live' : '');
       tag.textContent = (item.type || 'tcp').toUpperCase();
       var hint = document.createElement('span');
       hint.className = 'muted';
-      hint.textContent = on ? '已启用 · 点开关停用' : '已停用 · 点开关启用';
-      foot.appendChild(tag);
-      foot.appendChild(hint);
+      hint.textContent = on ? '已启用' : '已停用';
+      left.appendChild(tag);
+      left.appendChild(hint);
+      var del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'ghost tc-del';
+      del.textContent = '删除';
+      del.title = '在 natfrp 账号上删除这条隧道';
+      del.onclick = function () {
+        deleteTunnel(id, item.name || ('隧道 #' + id));
+      };
+      foot.appendChild(left);
+      foot.appendChild(del);
       card.appendChild(foot);
       box.appendChild(card);
     });
@@ -3160,7 +3172,9 @@
     var nodes = remoteData.nodes || [];
     for (var i = 0; i < nodes.length; i++) {
       if (String(nodes[i].id) === String(id)) {
-        return nodes[i].name + (nodes[i].mainland ? ' · 国内' : '');
+        return nodes[i].name
+          + (nodes[i].mainland ? ' · 国内' : '')
+          + ((nodes[i].flag && (nodes[i].flag & 2048)) ? ' · 多线' : '');
       }
     }
     return id ? ('节点 #' + id) : '节点未知';
@@ -3235,6 +3249,23 @@
       if (input) {
         input.disabled = false;
       }
+    }
+  }
+
+  async function deleteTunnel(id, name) {
+    var ok = window.confirm(
+      '删除隧道「' + name + '」？\n\n会在 natfrp 账号上真正删除，删除后隧道 ID 作废、无法恢复。'
+    );
+    if (!ok) {
+      return;
+    }
+    try {
+      var data = await api('POST', '/api/tunnel/remote/delete', { id: String(id) });
+      toast(data.note || '已删除');
+      await loadTunnel();
+      loadRemote();
+    } catch (error) {
+      toast(error.message, true);
     }
   }
 
@@ -3460,6 +3491,7 @@
       item.value = String(node.id);
       item.textContent = node.name
         + (node.mainland ? ' · 国内' : ' · 海外')
+        + ((node.flag && (node.flag & 2048)) ? ' · 多线' : '')
         + (node.band ? ' · ' + node.band + ' Mbps' : '');
       select.appendChild(item);
     });
