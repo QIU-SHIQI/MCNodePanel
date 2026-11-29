@@ -249,6 +249,12 @@ public class MainActivity extends Activity {
             builder.environment().put("MC_NODE_NATIVE_LIB_DIR", libDir);
             builder.environment().put("MC_NODE_COMPAT_DIR", compatDir.getAbsolutePath());
             builder.environment().put("MC_NODE_INSTALLER_JAR", installerJar.getAbsolutePath());
+            // 0.5.6：内网穿透的 frpc。以 lib*.so 名随包安装，系统已解压到
+            // nativeLibraryDir（可执行）；节点只负责 spawn，不再拷贝/赋权。
+            File frpcBinary = new File(libDir, "libnatfrp_frpc.so");
+            if (frpcBinary.exists()) {
+                builder.environment().put("MC_NODE_FRPC", frpcBinary.getAbsolutePath());
+            }
             // 0.5.3：创建实例时可选「应用外部私有目录」作为存放位置。
             File externalFiles = getExternalFilesDir(null);
             if (externalFiles != null) {

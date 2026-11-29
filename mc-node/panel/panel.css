@@ -1771,3 +1771,64 @@ button:disabled {
   gap: 8px;
   margin-top: 4px;
 }
+
+/* ---- 0.5.6 内网穿透（natfrp） ---- */
+.tunnel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.tunnel-status {
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--muted);
+  border-radius: 8px;
+  background: var(--panel-soft);
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre-line;
+  color: var(--muted);
+}
+
+.tunnel-status.on {
+  border-left-color: var(--ok);
+  color: var(--text);
+}
+
+.tunnel-ports {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.tunnel-ports > .muted {
+  width: 100%;
+}
+
+.tunnel-port {
+  padding: 2px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  font-family: var(--mono, monospace);
+  font-size: 11px;
+}
+
+.tunnel-log {
+  height: 260px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-soft);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

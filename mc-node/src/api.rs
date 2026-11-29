@@ -115,6 +115,77 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
             Response::json(200, &crate::metrics::snapshot(&state.root))
         }
 
+        // 0.5.6：内网穿透（内置 natfrp frpc）。全局一个进程，不跟实例绑定。
+        ["api", "tunnel"] if request.method == "GET" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            // 把实例端口一并带出去，用户照着填 natfrp 隧道的「本地端口」。
+            let mut ports: Vec<(String, u16)> = state
+                .instances
+                .values()
+                .map(|instance| (instance.meta.name.clone(), instance.meta.game_port))
+                .collect();
+            ports.sort_by(|a, b| a.1.cmp(&b.1));
+            Response::json(200, &crate::tunnel::status(&state.root, &ports))
+        }
+
+        ["api", "tunnel", "log"] if request.method == "GET" => {
+            let since = request
+                .param("since")
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0);
+            Response::json(200, &crate::tunnel::log(since))
+        }
+
+        ["api", "tunnel", "config"] if request.method == "POST" => {
+            let body = match json::parse(&request.body) {
+                Ok(value) => value,
+                Err(error) => return Response::error(400, &format!("请求格式错误: {error}")),
+            };
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            let token = body.get("token").and_then(Json::as_str);
+            let tunnel = body.get("tunnel").and_then(Json::as_str);
+            let autostart = body.get("autostart").and_then(Json::as_bool);
+            let clear_token = body
+                .get("clear_token")
+                .and_then(Json::as_bool)
+                .unwrap_or(false);
+            match crate::tunnel::save(&state.root, token, tunnel, autostart, clear_token) {
+                Ok(settings) => Response::json(
+                    200,
+                    &crate::json! {
+                        "ok" => true,
+                        "configured" => settings.ready(),
+                        "autostart" => settings.autostart,
+                    },
+                ),
+                Err(error) => Response::error(400, &error),
+            }
+        }
+
+        ["api", "tunnel", "start"] if request.method == "POST" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            match crate::tunnel::start(&state.root) {
+                Ok(note) => Response::json(200, &crate::json! { "ok" => true, "note" => note }),
+                Err(error) => Response::error(409, &error),
+            }
+        }
+
+        ["api", "tunnel", "stop"] if request.method == "POST" => {
+            match crate::tunnel::stop() {
+                Ok(note) => Response::json(200, &crate::json! { "ok" => true, "note" => note }),
+                Err(error) => Response::error(409, &error),
+            }
+        }
+
         // 0.5.3：创建实例时可选的存放位置清单。
         ["api", "storage-roots"] if request.method == "GET" => {
             let state = match lock_state(shared) {

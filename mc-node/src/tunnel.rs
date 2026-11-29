@@ -1,0 +1,536 @@
+//! 0.5.6：内置 natfrp（SakuraFrp）frpc —— 把实例端口一键映射到公网。
+//!
+//! 设计要点：
+//!   - frpc 以 `libnatfrp_frpc.so` 随包分发，由系统解压到 nativeLibraryDir
+//!     （只读、可执行），和 libmcnode.so 是同一套 W^X 规避手法；不联网下载、
+//!     不申请存储权限、不需要 Termux。
+//!   - 启动参数就是 natfrp 控制台给出的「访问密钥:隧道ID」，等价于
+//!     `frpc -f <token>:<tunnel>`，不生成 frpc.ini，凭据只留在本机 node 目录。
+//!   - stdout/stderr 进 400 行环形缓冲，面板增量拉取；natfrp 自己会重连，
+//!     进程真的退出才标记停止，不做自动重启（否则密钥填错会无限刷屏重试）。
+//!   - 访问密钥**不回传给面板**：GET 只返回掩码预览，前端要改就整条重填。
+
+use crate::json::Json;
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// 环形缓冲行数。比实例控制台（800）小，够看一轮连接与报错即可。
+const CAPACITY: usize = 400;
+/// 随包分发的 frpc 在 nativeLibraryDir 里的文件名。
+const FRPC_LIB: &str = "libnatfrp_frpc.so";
+
+/// 版本与来源，面板上直接显示，便于对照 natfrp 官网。
+pub const FRPC_VERSION: &str = "0.51.0-sakura-15.1";
+pub const FRPC_URL: &str =
+    "https://nya.globalslb.net/natfrp/client/frpc/0.51.0-sakura-15.1/frpc_linux_arm64_noupx";
+pub const FRPC_SHA256: &str = "ca9d98fa75cb138b7f2320175812664cf6c0c6ce758efd060f01a37ec6264bd7";
+
+/// 隧道配置：`<节点根>/tunnel.json`。
+#[derive(Clone, Default)]
+pub struct Settings {
+    pub token: String,
+    pub tunnel: String,
+    pub autostart: bool,
+}
+
+impl Settings {
+    pub fn ready(&self) -> bool {
+        !self.token.trim().is_empty() && !self.tunnel.trim().is_empty()
+    }
+
+    /// 面板展示用：不暴露完整密钥，只给前 4 / 后 4 位。
+    fn token_hint(&self) -> String {
+        let token = self.token.trim();
+        if token.is_empty() {
+            return String::new();
+        }
+        let chars: Vec<char> = token.chars().collect();
+        if chars.len() <= 8 {
+            return "已保存".to_owned();
+        }
+        let head: String = chars.iter().take(4).collect();
+        let tail: String = chars.iter().skip(chars.len() - 4).collect();
+        format!("{head}…{tail}")
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn config_path(root: &Path) -> PathBuf {
+    root.join("tunnel.json")
+}
+
+pub fn load(root: &Path) -> Settings {
+    let Ok(text) = std::fs::read_to_string(config_path(root)) else {
+        return Settings::default();
+    };
+    let Ok(value) = crate::json::parse(&text) else {
+        return Settings::default();
+    };
+    Settings {
+        token: value
+            .get("token")
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        tunnel: value
+            .get("tunnel")
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        autostart: value
+            .get("autostart")
+            .and_then(Json::as_bool)
+            .unwrap_or(false),
+    }
+}
+
+/// 保存配置。`token` 传 None 或空串表示「不改动已保存的密钥」——面板不回显密钥，
+/// 用户只想改隧道 ID 时不必重新粘贴；`clear_token` 才是显式清空。
+pub fn save(
+    root: &Path,
+    token: Option<&str>,
+    tunnel: Option<&str>,
+    autostart: Option<bool>,
+    clear_token: bool,
+) -> Result<Settings, String> {
+    let mut settings = load(root);
+    if clear_token {
+        settings.token.clear();
+    }
+    if let Some(value) = token {
+        let value = value.trim();
+        if !value.is_empty() {
+            if value.contains(|c: char| c.is_whitespace() || c == ':') {
+                return Err("访问密钥不能包含空格或冒号，请从 natfrp 控制台重新复制".into());
+            }
+            settings.token = value.to_owned();
+        }
+    }
+    if let Some(value) = tunnel {
+        let value = value.trim();
+        if !value.is_empty() {
+            if !value.chars().all(|c| c.is_ascii_digit()) {
+                return Err("隧道 ID 只能是数字，请填写 natfrp 控制台隧道列表里的「隧道 ID」".into());
+            }
+            settings.tunnel = value.to_owned();
+        }
+    }
+    if let Some(value) = autostart {
+        settings.autostart = value;
+    }
+    let body = crate::json! {
+        "token" => settings.token.clone(),
+        "tunnel" => settings.tunnel.clone(),
+        "autostart" => settings.autostart,
+        "frpc_version" => FRPC_VERSION,
+    };
+    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    std::fs::write(config_path(root), body.to_string_compact()).map_err(|e| e.to_string())?;
+    // 密钥落盘，权限收到 0600（Android 应用私有目录本身已隔离，这是第二层）。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(
+            config_path(root),
+            std::fs::Permissions::from_mode(0o600),
+        );
+    }
+    Ok(settings)
+}
+
+/// 找 frpc：环境变量优先（App 从 MainActivity 下发），其次与本 ELF 同目录
+/// （nativeLibraryDir），最后退回节点根目录，方便手工调试时放一份。
+pub fn resolve_binary(root: &Path) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(path) = std::env::var("MC_NODE_FRPC") {
+        if !path.trim().is_empty() {
+            candidates.push(PathBuf::from(path));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(FRPC_LIB));
+            candidates.push(dir.join("frpc"));
+        }
+    }
+    candidates.push(root.join(FRPC_LIB));
+    candidates.push(root.join("frpc"));
+    candidates
+        .into_iter()
+        .find(|path| path.is_file() && std::fs::metadata(path).map(|m| m.len() > 1_000_000).unwrap_or(false))
+}
+
+/* ---------------- 运行时状态 ---------------- */
+
+struct Shared {
+    lines: VecDeque<(u64, String)>,
+    seq: u64,
+    address: Option<String>,
+    connected: bool,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Shared {
+            lines: VecDeque::new(),
+            seq: 0,
+            address: None,
+            connected: false,
+        }
+    }
+
+    fn push(&mut self, text: String) {
+        self.seq += 1;
+        if let Some(address) = extract_address(&text) {
+            self.address = Some(address);
+        }
+        // natfrp 的客户端日志里，隧道建立成功会带这些字样。
+        if text.contains("启动成功") || text.contains("start proxy success") || text.contains("proxy success") {
+            self.connected = true;
+        }
+        if text.contains("启动失败") || text.contains("连接失败") || text.contains("login failed") {
+            self.connected = false;
+        }
+        self.lines.push_back((self.seq, text));
+        while self.lines.len() > CAPACITY {
+            self.lines.pop_front();
+        }
+    }
+}
+
+struct Runtime {
+    child: Child,
+    started_at: u64,
+    pid: u32,
+    buffer: Arc<Mutex<Shared>>,
+    tunnel: String,
+}
+
+static RUNTIME: Mutex<Option<Runtime>> = Mutex::new(None);
+/// 保留最近一次会话的日志与地址，进程退出后面板仍能看到失败原因。
+static BUFFER: Mutex<Option<Arc<Mutex<Shared>>>> = Mutex::new(None);
+/// (时间戳, 退出说明)
+static LAST_EXIT: Mutex<Option<(u64, String)>> = Mutex::new(None);
+
+fn buffer() -> Arc<Mutex<Shared>> {
+    if let Ok(mut guard) = BUFFER.lock() {
+        if let Some(existing) = guard.as_ref() {
+            return Arc::clone(existing);
+        }
+        let fresh = Arc::new(Mutex::new(Shared::new()));
+        *guard = Some(Arc::clone(&fresh));
+        return fresh;
+    }
+    Arc::new(Mutex::new(Shared::new()))
+}
+
+fn record_exit(text: String) {
+    if let Ok(mut guard) = LAST_EXIT.lock() {
+        *guard = Some((now_secs(), text));
+    }
+}
+
+/// 从日志里找公网地址。natfrp 的文案有「远程地址: xxx.natfrp.cloud:12345」
+/// 与英文 "remote address" 两种，取冒号后第一个非空片段。
+fn extract_address(line: &str) -> Option<String> {
+    for key in ["远程地址", "远程端口", "remote address"] {
+        if let Some(pos) = line.find(key) {
+            let rest = &line[pos + key.len()..];
+            let rest = rest.trim_start_matches(|c: char| c == ':' || c == '：' || c.is_whitespace());
+            let token = rest.split_whitespace().next().unwrap_or("").trim();
+            if !token.is_empty() && token.chars().any(|c| c.is_ascii_digit() || c == '.') {
+                return Some(token.trim_end_matches(['.', ',', ';']).to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// 去掉 ANSI 颜色控制符：进浏览器 `<pre>` 只会变成乱码。
+fn strip_ansi(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if let Some(kind) = chars.next() {
+                if kind == '[' {
+                    for mark in chars.by_ref() {
+                        if mark.is_ascii_alphabetic() {
+                            break;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out.trim_end_matches(['\r', '\n']).to_owned()
+}
+
+fn pump<S: Read>(source: S, buffer: Arc<Mutex<Shared>>) {
+    let mut reader = BufReader::new(source);
+    let mut raw: Vec<u8> = Vec::new();
+    loop {
+        raw.clear();
+        match reader.read_until(b'\n', &mut raw) {
+            Ok(0) => break,
+            Ok(_) => {
+                let text = strip_ansi(&String::from_utf8_lossy(&raw));
+                if text.is_empty() {
+                    continue;
+                }
+                if let Ok(mut shared) = buffer.lock() {
+                    shared.push(text);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+fn describe(status: ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("退出码 {code}"),
+        None => "被信号终止".to_owned(),
+    }
+}
+
+/* ---------------- 对外操作 ---------------- */
+
+pub fn start(root: &Path) -> Result<String, String> {
+    let settings = load(root);
+    if !settings.ready() {
+        return Err("还没填访问密钥或隧道 ID，请先在「内网穿透」里保存配置".into());
+    }
+    if let Ok(mut guard) = RUNTIME.lock() {
+        if let Some(runtime) = guard.as_mut() {
+            if runtime.child.try_wait().ok().flatten().is_none() {
+                return Ok(format!("frpc 已在运行（pid {}）", runtime.pid));
+            }
+            *guard = None;
+        }
+    }
+    let binary = resolve_binary(root)
+        .ok_or_else(|| format!("找不到 frpc（{FRPC_LIB}），请重装 App 或检查打包资源"))?;
+    let buffer = Arc::new(Mutex::new(Shared::new()));
+    if let Ok(mut guard) = BUFFER.lock() {
+        *guard = Some(Arc::clone(&buffer));
+    }
+    if let Ok(mut guard) = LAST_EXIT.lock() {
+        *guard = None;
+    }
+    {
+        let mut head = buffer.lock().map_err(|_| "日志缓冲已损坏")?;
+        head.push(format!("准备启动 natfrp frpc {FRPC_VERSION}：{}", binary.display()));
+        head.push(format!("隧道 ID {}，密钥 {}", settings.tunnel, settings.token_hint()));
+        head.push("连接中…".to_owned());
+    }
+    let mut command = Command::new(&binary);
+    command
+        .arg("-f")
+        .arg(format!("{}:{}", settings.token, settings.tunnel))
+        .env("HOME", root)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("启动 frpc 失败：{error}（{}）", binary.display()))?;
+    let pid = child.id();
+    if let Some(stdout) = child.stdout.take() {
+        let shared = Arc::clone(&buffer);
+        std::thread::spawn(move || pump(stdout, shared));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        let shared = Arc::clone(&buffer);
+        std::thread::spawn(move || pump(stderr, shared));
+    }
+    if let Ok(mut guard) = RUNTIME.lock() {
+        *guard = Some(Runtime {
+            child,
+            started_at: now_secs(),
+            pid,
+            buffer,
+            tunnel: settings.tunnel.clone(),
+        });
+    }
+    Ok(format!("frpc 已启动（pid {pid}），隧道 {}", settings.tunnel))
+}
+
+pub fn stop() -> Result<String, String> {
+    let runtime = {
+        let mut guard = RUNTIME.lock().map_err(|_| "运行状态已损坏")?;
+        guard.take()
+    };
+    let Some(mut runtime) = runtime else {
+        return Err("frpc 没有在运行".into());
+    };
+    let _ = runtime.child.kill();
+    let status = runtime.child.wait().ok();
+    let text = match status {
+        Some(status) => format!("frpc 已停止（{}）", describe(status)),
+        None => "frpc 已停止".to_owned(),
+    };
+    if let Ok(mut shared) = runtime.buffer.lock() {
+        shared.connected = false;
+        shared.push(text.clone());
+    }
+    record_exit(text.clone());
+    Ok(text)
+}
+
+/// 节点启动时按配置自动拉起；失败只写 stderr，不阻断面板。
+pub fn autostart(root: &Path) {
+    let settings = load(root);
+    if !settings.autostart || !settings.ready() {
+        return;
+    }
+    match start(root) {
+        Ok(note) => eprintln!("[mc-node] 内网穿透自动启动：{note}"),
+        Err(error) => eprintln!("[mc-node] 内网穿透自动启动失败：{error}"),
+    }
+}
+
+/* ---------------- 查询 ---------------- */
+
+/// `ports` 是面板上的实例端口提示，形如 [("生存服", 25565)]。
+pub fn status(root: &Path, ports: &[(String, u16)]) -> Json {
+    let settings = load(root);
+    let binary = resolve_binary(root);
+    let mut running = false;
+    let mut pid: u32 = 0;
+    let mut uptime: u64 = 0;
+    let mut tunnel = settings.tunnel.clone();
+    let mut stale: Option<String> = None;
+    if let Ok(mut guard) = RUNTIME.lock() {
+        if let Some(runtime) = guard.as_mut() {
+            match runtime.child.try_wait() {
+                Ok(Some(status)) => {
+                    stale = Some(format!("frpc 已退出（{}）", describe(status)));
+                    tunnel = runtime.tunnel.clone();
+                    *guard = None;
+                }
+                Ok(None) => {
+                    running = true;
+                    pid = runtime.pid;
+                    uptime = now_secs().saturating_sub(runtime.started_at);
+                    tunnel = runtime.tunnel.clone();
+                }
+                Err(_) => {
+                    running = true;
+                    pid = runtime.pid;
+                    uptime = now_secs().saturating_sub(runtime.started_at);
+                }
+            }
+        }
+    }
+    if let Some(text) = stale {
+        if let Ok(mut shared) = buffer().lock() {
+            shared.connected = false;
+            shared.push(text.clone());
+        }
+        record_exit(text);
+    }
+    let (address, connected, tail, seq, exit_note) = {
+        let shared = buffer();
+        let guard = shared.lock().ok();
+        let (address, connected, seq) = guard
+            .as_ref()
+            .map(|g| (g.address.clone(), g.connected, g.seq))
+            .unwrap_or((None, false, 0));
+        let tail: Vec<Json> = guard
+            .as_ref()
+            .map(|g| {
+                g.lines
+                    .iter()
+                    .rev()
+                    .take(30)
+                    .rev()
+                    .map(|(seq, text)| {
+                        crate::json! { "seq" => *seq, "text" => text.clone() }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let exit_note = LAST_EXIT
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .map(|(at, text)| {
+                crate::json! { "at" => at, "text" => text }
+            });
+        (address, connected, tail, seq, exit_note)
+    };
+    let port_rows: Vec<Json> = ports
+        .iter()
+        .map(|(name, port)| {
+            crate::json! { "name" => name.clone(), "port" => *port as u64 }
+        })
+        .collect();
+    crate::json! {
+        "ok" => true,
+        "running" => running,
+        "connected" => connected,
+        "pid" => pid as u64,
+        "uptime" => uptime,
+        "address" => address.unwrap_or_default(),
+        "tunnel" => tunnel,
+        "autostart" => settings.autostart,
+        "has_token" => !settings.token.is_empty(),
+        "token_hint" => settings.token_hint(),
+        "configured" => settings.ready(),
+        "binary" => crate::json! {
+            "found" => binary.is_some(),
+            "path" => binary.map(|p| p.display().to_string()).unwrap_or_default(),
+            "version" => FRPC_VERSION,
+            "source" => FRPC_URL,
+        },
+        "last_exit" => exit_note.unwrap_or(Json::Null),
+        "log" => Json::Arr(tail),
+        "seq" => seq,
+        "ports" => Json::Arr(port_rows),
+    }
+}
+
+/// 增量日志，`since` 之后的新行。
+pub fn log(since: u64) -> Json {
+    let shared = buffer();
+    let guard = shared.lock();
+    let (lines, seq, address, connected, running) = match guard.as_ref() {
+        Ok(g) => (
+            g.lines
+                .iter()
+                .filter(|(seq, _)| *seq > since)
+                .map(|(seq, text)| crate::json! { "seq" => *seq, "text" => text.clone() })
+                .collect::<Vec<Json>>(),
+            g.seq,
+            g.address.clone().unwrap_or_default(),
+            g.connected,
+            RUNTIME
+                .lock()
+                .map(|r| r.is_some())
+                .unwrap_or(false),
+        ),
+        Err(_) => (Vec::new(), 0, String::new(), false, false),
+    };
+    crate::json! {
+        "ok" => true,
+        "lines" => Json::Arr(lines),
+        "seq" => seq,
+        "address" => address,
+        "connected" => connected,
+        "running" => running,
+    }
+}

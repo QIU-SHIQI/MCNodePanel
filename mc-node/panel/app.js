@@ -2865,6 +2865,186 @@
     log.scrollTop = log.scrollHeight;
   }
 
+  /* ---------------- 0.5.6：内网穿透（内置 natfrp frpc） ---------------- */
+
+  var tunnelTimer = null;
+  var tunnelSeq = 0;
+  var tunnelLast = {};
+
+  function fmtUptime(seconds) {
+    var total = Math.max(0, Math.floor(Number(seconds) || 0));
+    var hours = Math.floor(total / 3600);
+    var minutes = Math.floor((total % 3600) / 60);
+    if (hours > 0) {
+      return hours + ' 小时 ' + minutes + ' 分';
+    }
+    if (minutes > 0) {
+      return minutes + ' 分 ' + (total % 60) + ' 秒';
+    }
+    return total + ' 秒';
+  }
+
+  function openTunnel() {
+    show($('tunnel'));
+    tunnelSeq = 0;
+    $('tunnel-log').textContent = '';
+    loadTunnel();
+    if (tunnelTimer) {
+      window.clearInterval(tunnelTimer);
+    }
+    tunnelTimer = window.setInterval(loadTunnelLog, 2000);
+  }
+
+  function closeTunnel() {
+    hide($('tunnel'));
+    if (tunnelTimer) {
+      window.clearInterval(tunnelTimer);
+      tunnelTimer = null;
+    }
+  }
+
+  async function loadTunnel() {
+    try {
+      renderTunnel(await api('GET', '/api/tunnel'));
+    } catch (error) {
+      toast('读取穿透状态失败：' + error.message, true);
+    }
+  }
+
+  function renderTunnel(data) {
+    data = data || {};
+    tunnelLast = data;
+    var statusText = data.running
+      ? (data.connected ? '运行中 · 已连接' : '运行中 · 连接中')
+      : (data.configured ? '已配置 · 未启动' : '未配置');
+    $('tunnel-crumb').textContent = statusText;
+
+    // 密钥永不回显：只给掩码，留空表示不修改
+    $('tunnel-id').value = data.tunnel || '';
+    $('tunnel-autostart').checked = !!data.autostart;
+    $('tunnel-token').placeholder = data.has_token
+      ? '已保存 ' + (data.token_hint || '') + '，留空则不修改'
+      : 'natfrp 控制台 → 用户信息 → 访问密钥';
+    $('tunnel-hint').textContent = data.configured ? '' : '填好密钥和隧道 ID 后点「保存配置」';
+
+    var rows = [];
+    if (data.running) {
+      rows.push('● 运行中 · pid ' + data.pid + ' · 已运行 ' + fmtUptime(data.uptime));
+    } else {
+      rows.push('○ 未运行');
+    }
+    if (data.address) {
+      rows.push('公网地址 ' + data.address);
+    }
+    if (data.last_exit && data.last_exit.text) {
+      rows.push('上次：' + data.last_exit.text);
+    }
+    if (data.binary && !data.binary.found) {
+      rows.push('⚠ 找不到 frpc 二进制，请重装 App');
+    }
+    $('tunnel-status').textContent = rows.join('\n');
+    $('tunnel-status').classList.toggle('on', !!data.running);
+
+    // 端口对照：natfrp 隧道里「本地端口」照这里填
+    var ports = data.ports || [];
+    var box = $('tunnel-ports');
+    box.innerHTML = '';
+    if (ports.length) {
+      var head = document.createElement('div');
+      head.className = 'muted';
+      head.textContent = 'natfrp 隧道里「本地地址」填 127.0.0.1，「本地端口」对照：';
+      box.appendChild(head);
+      ports.forEach(function (row) {
+        var chip = document.createElement('span');
+        chip.className = 'tunnel-port';
+        chip.textContent = row.name + ' · ' + row.port;
+        box.appendChild(chip);
+      });
+    }
+
+    $('tunnel-start').disabled = !data.configured || !!data.running;
+    $('tunnel-stop').disabled = !data.running;
+
+    // 首次打开把已有日志铺上，之后靠 since 增量续
+    if (tunnelSeq === 0 && (data.log || []).length) {
+      (data.log || []).forEach(appendTunnelLine);
+      tunnelSeq = data.seq || 0;
+    }
+  }
+
+  function appendTunnelLine(row) {
+    var text = (row && row.text) || (typeof row === 'string' ? row : '');
+    if (!text) {
+      return;
+    }
+    var pre = $('tunnel-log');
+    pre.textContent += (pre.textContent ? '\n' : '') + text;
+    var lines = pre.textContent.split('\n');
+    if (lines.length > 400) {
+      pre.textContent = lines.slice(lines.length - 400).join('\n');
+    }
+    pre.scrollTop = pre.scrollHeight;
+  }
+
+  async function loadTunnelLog() {
+    try {
+      var data = await api('GET', '/api/tunnel/log?since=' + tunnelSeq);
+      (data.lines || []).forEach(appendTunnelLine);
+      if (data.seq) {
+        tunnelSeq = data.seq;
+      }
+      // 公网地址要等 frpc 连上才出现，拿到了就整体刷新一次状态区
+      if (data.address && !tunnelLast.address) {
+        loadTunnel();
+      }
+    } catch (error) {
+      /* 轮询失败静默处理，下一次再试 */
+    }
+  }
+
+  async function saveTunnel() {
+    var payload = {
+      tunnel: $('tunnel-id').value,
+      autostart: $('tunnel-autostart').checked
+    };
+    var token = $('tunnel-token').value.trim();
+    if (token) {
+      payload.token = token;
+    }
+    if ($('tunnel-clear').checked) {
+      payload.clear_token = true;
+    }
+    try {
+      var data = await api('POST', '/api/tunnel/config', payload);
+      $('tunnel-token').value = '';
+      $('tunnel-clear').checked = false;
+      toast(data.configured ? '穿透配置已保存' : '已保存，但还缺凭据');
+      loadTunnel();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+
+  async function startTunnel() {
+    try {
+      var data = await api('POST', '/api/tunnel/start', {});
+      toast(data.note || 'frpc 已启动');
+      loadTunnel();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+
+  async function stopTunnel() {
+    try {
+      var data = await api('POST', '/api/tunnel/stop', {});
+      toast(data.note || 'frpc 已停止');
+      loadTunnel();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  }
+
   function openMods(item) {
     modsState.id = item.id;
     modsState.name = item.name || item.id;
@@ -3583,6 +3763,12 @@
       hide($('mods'));
     };
     $('mods-refresh').onclick = loadMods;
+    // 0.5.6：内网穿透
+    $('open-tunnel').onclick = openTunnel;
+    $('tunnel-close').onclick = closeTunnel;
+    $('tunnel-save').onclick = saveTunnel;
+    $('tunnel-start').onclick = startTunnel;
+    $('tunnel-stop').onclick = stopTunnel;
     // 0.5.4：备份与回档抽屉
     $('backups-close').onclick = closeBackups;
     $('backups-refresh').onclick = function () {

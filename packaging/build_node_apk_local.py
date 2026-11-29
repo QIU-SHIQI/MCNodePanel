@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -22,6 +23,15 @@ JDK = WORKSPACE / ".toolchain" / "jdk25" / "jdk-25.0.5.1+2"
 JDK_CACERTS = JDK / "lib" / "security" / "cacerts"
 # 0.5.2：随包官方 Fabric Installer 1.1.2（用户提供的官方 jar，212 KB）。
 BUNDLED_INSTALLER = ROOT / "packaging" / "assets" / "fabric-installer.jar"
+# 0.5.6：随包 natfrp（SakuraFrp）frpc —— 官方 linux arm64 静态构建（无 INTERP，
+# 不依赖 bionic/glibc 任何 .so）。必须以 lib*.so 命名装进 nativeLibraryDir 才能执行
+# （Android 10+ 禁止从应用数据目录 exec），与引擎、libmcnode.so 同一套手法。
+FRPC_SOURCE = ROOT / "packaging" / "frpc_linux_arm64_noupx"
+FRPC_CACHE = WORKSPACE / "work" / "frpc_linux_arm64_noupx"
+FRPC_URL = (
+    "https://nya.globalslb.net/natfrp/client/frpc/0.51.0-sakura-15.1/frpc_linux_arm64_noupx"
+)
+FRPC_SHA256 = "ca9d98fa75cb138b7f2320175812664cf6c0c6ce758efd060f01a37ec6264bd7"
 FINGERPRINT = WORKSPACE / "work" / "mc-node-android.sha256"
 BUILD_TOOLS = SDK / "build-tools" / "35.0.0"
 ANDROID_JAR = SDK / "platforms" / "android-35" / "android.jar"
@@ -42,6 +52,27 @@ BUILD = ROOT / "build-local"
 MANIFEST = APP / "AndroidManifest.xml"
 BASE_ELF = WORKSPACE / "work" / "mc-node-android.base"
 PATCHED_ELF = WORKSPACE / "work" / "mc-node-android"
+
+
+def ensure_frpc() -> Path:
+    """返回 SHA-256 校验通过的 frpc 路径。
+
+    优先用仓库 packaging/ 下的副本，其次 work/ 缓存；都没有就按官方 CDN 下载。
+    三条路径都要过同一个哈希，避免把半截文件或被人替换过的二进制打进 APK。
+    """
+    for candidate in (FRPC_SOURCE, FRPC_CACHE):
+        if candidate.exists():
+            digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
+            if digest == FRPC_SHA256:
+                return candidate
+            print(f"frpc 哈希不符，忽略 {candidate}（{digest[:12]}…）")
+    print(f"下载 natfrp frpc：{FRPC_URL}")
+    FRPC_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    urllib.request.urlretrieve(FRPC_URL, FRPC_CACHE)
+    digest = hashlib.sha256(FRPC_CACHE.read_bytes()).hexdigest()
+    if digest != FRPC_SHA256:
+        sys.exit(f"frpc 校验失败：期望 {FRPC_SHA256}，实际 {digest}")
+    return FRPC_CACHE
 
 
 def ensure_dir(path: Path) -> Path:
@@ -400,6 +431,14 @@ def build_rust():
     # linker 解析 NEEDED 即可命中，符号沿依赖链落到真 bionic 库。
     build_compat_stubs(lib_dir)
 
+    # 0.5.6：内网穿透 frpc。仓库 .gitignore 排除了这个 17 MB 的二进制，
+    # 换机器构建时按官方 CDN 现下，并用固定 SHA-256 校验来源。
+    frpc_source = ensure_frpc()
+    frpc_target = lib_dir / "libnatfrp_frpc.so"
+    shutil.copy2(frpc_source, frpc_target)
+    os.chmod(frpc_target, 0o755)
+    print(f"  libnatfrp_frpc.so: {frpc_target.stat().st_size} bytes (natfrp frpc)")
+
     # 源码指纹变化就强制全量重编译；面板资源热补丁只在源码未变时可用。
     rebuild = needs_rebuild()
     node_target = lib_dir / "libmcnode.so"
@@ -444,6 +483,7 @@ def build_rust():
         "libandroid-spawn.so",
         "libc++_shared.so",
         "libz.so",
+        "libnatfrp_frpc.so",
         "libgcompat_libc.so",
         "libgcompat_libm.so",
         "libgcompat_libdl.so",
@@ -597,7 +637,7 @@ def assemble():
     lib_src = BUILD / "lib"
     if not lib_src.exists():
         sys.exit("缺少 lib/ 目录")
-    for name in ("libmcnode.so", "libpumpkin.so", "libhorizon-client.so"):
+    for name in ("libmcnode.so", "libpumpkin.so", "libhorizon-client.so", "libnatfrp_frpc.so"):
         if not (lib_src / "arm64-v8a" / name).exists():
             sys.exit(f"缺少 native library: {name}")
     shutil.copytree(lib_src, apk_root / "lib", dirs_exist_ok=True)

@@ -22,6 +22,7 @@ mod ports;
 mod pumpkin;
 mod setup;
 mod toml;
+mod tunnel;
 mod whitelist;
 mod zip;
 
@@ -34,7 +35,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const VERSION: &str = "0.5.5";
+pub const VERSION: &str = "0.5.6";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -99,8 +100,11 @@ fn main() {
         .bind
         .parse()
         .unwrap_or_else(|_| "0.0.0.0:8081".parse().unwrap());
+    // 0.5.6：内网穿透随节点自启（配置里勾了才有动作，失败只写 stderr）。
+    let tunnel_root = state.root.clone();
     let shared = Arc::new(Mutex::new(state));
     println!("[mc-node] 面板已启动: http://{bind}/  （免令牌，局域网可直接访问）");
+    tunnel::autostart(&tunnel_root);
 
     // 0.5.0：进程守护。默认情况下实例被 mod 的 System.exit 停掉后自动拉起，
     // 节点本身常驻，控制台缓冲与轮询不中断。用户显式点「停止」才会关闭守护。
