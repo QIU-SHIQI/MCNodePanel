@@ -334,7 +334,12 @@
     <button id="files-make-zip" class="ghost" type="button">浏览器制作压缩包</button>
   </div>
   <div id="files-progress" class="crumb hidden" style="padding:8px 14px;white-space:normal;line-height:1.6;"></div>
-  <div id="files-note" class="white-note" style="margin:8px 14px;">手机只提供运行环境，<strong>不联网、不安装服务器</strong>：服务端文件由玩家放进实例目录。<br><strong>0.4.1 压缩/解压：</strong>勾选后「压缩选中」在手机上直接生成 ZIP（自动 DEFLATE 压缩，可点文件「下载」取回）；「上传压缩包」把电脑上的 .zip 传进来并可一键解压；「浏览器制作压缩包」可直接在浏览器里把电脑上选中的文件夹打成 ZIP，<strong>不用装 7-Zip</strong>。每行文件也有「下载 / 压缩 / 解压 / 预览」。<br>Java 实例需在电脑上备好<strong>完整服务端</strong>：<code>fabric-server-launch.jar</code> + <code>libraries/</code> + <code>versions/</code> + <strong>官方原版 <code>server.jar</code></strong>（约 50 MB，Fabric launcher 必需，缺它会报 "Missing game jar"）。放好后可点实例卡片上的<strong>「启动文件」</strong>手动指定启动 jar / 主类 / server.jar，或用 <code>mcnode.conf</code> 写 <code>jar=</code> / <code>main=</code> / <code>game_jar=</code> / <code>jvm_args=</code>。受 JNI 限制，一次打开 App 只能启动一次 Java 实例。</div>
+  <div id="files-note" class="white-note" style="margin:8px 14px;">
+    <details class="note-fold">
+      <summary>文件管理使用说明（点击展开）</summary>
+      <div class="note-body">手机只提供运行环境，<strong>不联网、不安装服务器</strong>：服务端文件由玩家放进实例目录。<br><strong>0.4.1 压缩/解压：</strong>勾选后「压缩选中」在手机上直接生成 ZIP（自动 DEFLATE 压缩，可点文件「下载」取回）；「上传压缩包」把电脑上的 .zip 传进来并可一键解压；「浏览器制作压缩包」可直接在浏览器里把电脑上选中的文件夹打成 ZIP，<strong>不用装 7-Zip</strong>。每行文件也有「下载 / 压缩 / 解压 / 预览」。<br>Java 实例需在电脑上备好<strong>完整服务端</strong>：<code>fabric-server-launch.jar</code> + <code>libraries/</code> + <code>versions/</code> + <strong>官方原版 <code>server.jar</code></strong>（约 50 MB，Fabric launcher 必需，缺它会报 "Missing game jar"）。放好后可点实例卡片上的<strong>「启动文件」</strong>手动指定启动 jar / 主类 / server.jar，或用 <code>mcnode.conf</code> 写 <code>jar=</code> / <code>main=</code> / <code>game_jar=</code> / <code>jvm_args=</code>。受 JNI 限制，一次打开 App 只能启动一次 Java 实例。</div>
+    </details>
+  </div>
   <div class="drawer-body">
     <div id="files-list" class="file-list"></div>
     <div id="files-editor" class="editor hidden">
@@ -545,7 +550,12 @@
     </div>
   </div>
   <div class="drawer-body">
-    <div id="tunnel-note" class="white-note">frpc 已随包内置（natfrp 官方 0.51.0-sakura-15.1，linux arm64 静态构建），不需要另装 App 或 Termux。用法：先在 natfrp 控制台建一条 TCP 隧道（本地地址 127.0.0.1，本地端口填下面某个实例的端口），再把「访问密钥」和「隧道 ID」填进来保存，然后点启动。密钥只存在本机，面板不会回显。</div>
+    <div id="tunnel-note" class="white-note">
+    <details class="note-fold">
+      <summary>内网穿透使用说明（点击展开）</summary>
+      <div class="note-body">frpc 已随包内置（natfrp 官方 0.51.0-sakura-15.1，linux arm64 静态构建），不需要另装 App 或 Termux。用法：先在 natfrp 控制台建一条 TCP 隧道（本地地址 127.0.0.1，本地端口填下面某个实例的端口），再把「访问密钥」和「隧道 ID」填进来保存，然后点启动。密钥只存在本机，面板不会回显。</div>
+    </details>
+  </div>
     <div class="form">
       <fieldset class="form-group">
         <legend>natfrp / SakuraFrp 凭据</legend>

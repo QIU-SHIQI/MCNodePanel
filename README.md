@@ -23,13 +23,13 @@ APK 不含任何 Mojang 代码与资源，需要你自己合法准备 26.3 游�
 
 | 项目 | 值 |
 |---|---|
-| 文件 | `mc-node-0.5.6.apk` |
-| 版本 | 0.5.6（versionCode 28） |
-| 大小 | 512,297,895 字节（约 489 MiB，含内置 frpc） |
-| SHA-256 | `9fb6cbad73364801a5ab396180dbb9af574ef58946eb67c43431d359d14f2fab` |
+| 文件 | `mc-node-0.5.7.apk` |
+| 版本 | 0.5.7（versionCode 29） |
+| 大小 | 512,318,375 字节（约 489 MiB，含内置 frpc） |
+| SHA-256 | `70f9b664db8122eb8f15f3d10ac2b08526902b41355f66a6bc4aa1df9c5a3459` |
 | 最低系统 | Android 8.0（API 26），arm64-v8a |
 
-安装前请核对哈希：`sha256sum mc-node-0.5.6.apk`。这是自签名构建，与历史版本同签名，可直接覆盖升级。
+安装前请核对哈希：`sha256sum mc-node-0.5.7.apk`。这是自签名构建，与历史版本同签名，可直接覆盖升级。
 
 ## 一、架构
 
@@ -1088,6 +1088,68 @@ natfrp 官方有 Android 客户端，但那是**另一个 App**：要单独装�
   natfrp 客户端自己带断线重连，网络抖动不需要我们插手；
 - frpc 版权归 natfrp / fatedier/frp 项目，此处仅随包分发官方构建；
 - 未上真机：frpc 在 Android 上的实际连通性、后台被杀后的恢复行为都需要实测。
+
+## 六·十八、0.5.7：搭建失败真因、CPU 测不出、说明文字占屏
+
+三个问题，两个是「看起来是 A，其实是 B」。
+
+### 1. 在线搭建 96% 失败：不是网络，是我自己的白名单
+
+日志里每一行下载都是同一个错：
+
+```
+下载 https://maven.fabricmc.net/... 失败（HTTP 400）：dest 非法或超出应用私有目录
+```
+
+实例建在 `/storage/emulated/0/MCNode/server-1795920739`（0.5.3 起的「自定义存放路径」），
+而下载桥 `NetBridge.safeDest` 只认 `getFilesDir()` 这一个根——**所有依赖和 server.jar 的落盘
+请求全被自己挡在 400**。于是 server.jar 缺失，最后的校验自然报「未找到官方原版 server.jar」，
+进度条卡在 96%。
+
+更糟的是连锁反应：预下载失败后交给 Installer 自带的 `-downloadMinecraft`，它会去拉
+`launchermeta.mojang.com`，而这个域名在部分网络下 TLS 直接被重置（日志里的
+`SSLHandshakeException: Remote host terminated the handshake`），于是必然失败。
+
+修法两条：
+
+- **下载桥放开到三个根**：应用私有目录、应用外部私有目录、`/storage/emulated/0`（与面板里
+  创建实例时允许的存放位置完全一致），仍然做 `..` / 反斜杠 / canonical path 校验，不是无脑放开；
+- **server.jar 双源**：官方 `piston-data` 优先；失败则换 BMCLAPI 镜像，**下载后仍用 Mojang
+  官方清单里的 SHA-1 校验**，哈希对上才落盘，对不上直接删除。拿不到官方哈希时（清单本身
+  拉不动）退化为 ZIP 结构 + 体积校验，并在日志里注明「无官方哈希对照」。
+
+预下载成功后不再给 Installer 传 `-downloadMinecraft`，整条链路不碰 Mojang 的 TLS 端点。
+
+### 2. CPU 占用一直「测量中」
+
+原因：`ready` 只在「上一次采样存在且这轮 `/proc/stat` 能读出更大的计数器」时才为真。
+如果 `/proc/stat` 读不到（定制 ROM 的 SELinux 常拦这个文件），`cpu_total` 恒为 0，
+`ready` 就永远是 `false`，面板永远显示「测量中…」——**一个永远不会好的状态，还不告诉你为什么**。
+
+现在：
+
+- 把文件读取与解析分开，**失败原因写进接口**（`cpu.error`）和界面（「读取失败：Permission denied」）；
+- `/proc/stat` 不可用时退化为 **1 分钟负载 / 核数** 的估算，`cpu.source=loadavg`，界面显示
+  `≈37.5%（8 核 · 负载估算）`——估算就说估算，不冒充实测；
+- 核数在 `/proc/stat` 缺失时从 `/sys/devices/system/cpu/possible` 或并行度读，不写死；
+- 两个都读不到时 `source=none`，界面直说读不了，而不是一直转圈。
+
+### 3. 说明文字占屏 + 排版
+
+文件管理那条说明有 500 多字，在手机上直接把列表挤到屏幕外。现在：
+
+- 所有说明类文本走统一入口：**超过 150 字自动折叠**，只留一行「…（点击展开，共 N 字）」，
+  静态写死在 HTML 里的两条（文件管理、内网穿透）也改成了 `<details>`；
+- 新增 `@media (max-width: 640px)`：顶栏按钮缩小、局域网地址单独占一行、抽屉内边距收紧、
+  文件行允许换行、日志区改 `vh` 高度；
+- 新增 `@media (max-height: 560px)` 处理横屏：压缩纵向留白，进度条变细。
+
+### 边界
+
+- CPU 为**估算**时（`source=loadavg`）只是趋势参考，不是核心利用率；真机上 `/proc/stat`
+  是否可读由 ROM 决定，面板会如实标注；
+- 镜像源只作为备用，且必须通过官方 SHA-1；若清单也拉不到，才会降级为结构校验；
+- 版本 `0.5.7` / `versionCode 29`；仍未上真机。
 
 ## 九、许可证
 

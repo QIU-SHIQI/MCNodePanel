@@ -32,22 +32,43 @@ public final class NetBridge {
     private static final String[] HOST_SUFFIXES = {
         "fabricmc.net", "mojang.com", "minecraft.net", "minecraftservices.com",
         "minecraftforge.net", "curseforge.com", "modrinth.com", "github.com",
-        "githubusercontent.com", "amazonaws.com", "akamaized.net"
+        "githubusercontent.com", "amazonaws.com", "akamaized.net",
+        // 0.5.7：官方 server.jar 在部分网络下 TLS 被重置，允许走 BMCLAPI 镜像；
+        // 落盘前仍用 Mojang 官方 version_manifest 的 SHA-1 校验，来源可验证。
+        "bangbang93.com"
     };
 
     private static ServerSocket server;
     private static File rootDir;
+    /** 0.5.7：允许落盘的根目录。除应用私有目录外，还要覆盖外部私有目录与
+     *  共享存储 —— 实例可以建在 /storage/emulated/0/MCNode 下，搭建时的
+     *  依赖与 server.jar 就得能写到那里，否则整个在线搭建全被 400 拦掉。 */
+    private static final java.util.List<File> allowedRoots = new java.util.ArrayList<>();
     private static final ExecutorService POOL = Executors.newCachedThreadPool();
 
     private NetBridge() {
     }
 
     /** 幂等启动；返回实际端口，失败返回 0。 */
-    public static synchronized int start(File filesDir) {
+    public static synchronized int start(File filesDir, File... extraRoots) {
         if (server != null && !server.isClosed()) {
             return server.getLocalPort();
         }
         rootDir = filesDir.getAbsoluteFile();
+        allowedRoots.clear();
+        allowedRoots.add(rootDir);
+        for (File extra : extraRoots) {
+            if (extra == null) {
+                continue;
+            }
+            try {
+                File canonical = extra.getCanonicalFile();
+                if (!allowedRoots.contains(canonical)) {
+                    allowedRoots.add(canonical);
+                }
+            } catch (IOException ignored) {
+            }
+        }
         for (int port = 18082; port <= 18092; port++) {
             try {
                 server = new ServerSocket(port, 16, InetAddress.getByName("127.0.0.1"));
@@ -165,7 +186,7 @@ public final class NetBridge {
             File dest = safeDest(destRaw);
             if (dest == null) {
                 respond(out, 400, "application/json; charset=utf-8",
-                        jsonError("dest 非法或超出应用私有目录").getBytes("UTF-8"));
+                        jsonError("dest 非法或超出允许目录（应用私有目录 / 外部私有目录 / 共享存储）").getBytes("UTF-8"));
                 return;
             }
             File parent = dest.getParentFile();
@@ -264,13 +285,14 @@ public final class NetBridge {
         }
         try {
             File target = new File(raw).getCanonicalFile();
-            File root = rootDir.getCanonicalFile();
-            String rootPath = root.getAbsolutePath();
             String targetPath = target.getAbsolutePath();
-            if (!targetPath.startsWith(rootPath + File.separator) && !targetPath.equals(rootPath)) {
-                return null;
+            for (File base : allowedRoots) {
+                String basePath = base.getCanonicalFile().getAbsolutePath();
+                if (targetPath.equals(basePath) || targetPath.startsWith(basePath + File.separator)) {
+                    return target;
+                }
             }
-            return target;
+            return null;
         } catch (Exception e) {
             return null;
         }

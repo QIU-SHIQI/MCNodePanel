@@ -536,7 +536,8 @@ fn bundled_installer(root: &Path) -> PathBuf {
         .unwrap_or_else(|_| root.join("fabric-installer.jar"))
 }
 
-fn download_vanilla_server(task: &Arc<Mutex<Task>>, dir: &Path, game: &str) -> Result<u64, String> {
+/// 从 Mojang 官方清单取 server.jar 的地址 / SHA-1 / 大小。
+fn vanilla_meta(game: &str) -> Result<(String, Option<String>, Option<u64>), String> {
     let manifest = net::fetch_json(net::MOJANG_MANIFEST, 30)?;
     let versions = manifest
         .get("versions")
@@ -558,41 +559,47 @@ fn download_vanilla_server(task: &Arc<Mutex<Task>>, dir: &Path, game: &str) -> R
     let server_url = server
         .get("url")
         .and_then(Json::as_str)
-        .ok_or_else(|| format!("{game} 没有官方 server.jar 下载地址"))?;
+        .ok_or_else(|| format!("{game} 没有官方 server.jar 下载地址"))?
+        .to_owned();
     let expected = server.get("size").and_then(Json::as_u64);
     let sha1 = server
         .get("sha1")
         .and_then(Json::as_str)
         .map(str::to_owned)
         .filter(|value| value.len() == 40);
-    push(task, format!(
-        "官方 server.jar 地址：{server_url}（约 {} MB）",
-        expected.unwrap_or(0) / (1024 * 1024)
-    ));
+    Ok((server_url, sha1, expected))
+}
 
-    // 0.5.3：60 MB 大文件在手机网络下经常断流，改成断点续传 + 多轮重试。
-    // 每次失败都保留已下载字节，下一轮从断点接着拉，不再整份重来。
-    let dest = dir.join("server.jar");
+/// 0.5.7：部分网络下 piston-data / launchermeta 的 TLS 会被重置，官方直链
+/// 完全拉不动。BMCLAPI 是国内常用的 Minecraft 资源镜像，这里作为备用源，
+/// **下载后仍按 Mojang 官方清单里的 SHA-1 校验**，来源可验证。
+fn mirror_server_url(game: &str) -> String {
+    format!(
+        "https://bmclapi2.bangbang93.com/version/{}/server",
+        crate::net::percent_encode(game)
+    )
+}
+
+/// 下一个 candidate 到目标文件（断点续传 + 进度日志），返回实际字节数。
+fn fetch_server_jar(
+    task: &Arc<Mutex<Task>>,
+    dest: &Path,
+    url: &str,
+    expected: Option<u64>,
+) -> Result<u64, String> {
     let task_for_progress = Arc::clone(task);
     let mut last_reported = 0_u64;
-    let size = net::fetch_file_resumable(
-        server_url,
-        &dest,
-        expected,
-        600,
-        8,
-        move |have| {
-            // 大文件下载期间每 4 MB 向搭建日志报一次进度，面板能实时看到。
-            if have >= last_reported + 4 * 1024 * 1024 {
-                last_reported = have;
-                push(&task_for_progress, format!(
-                    "server.jar 断点续传中：{} / {} MB",
-                    have / (1024 * 1024),
-                    expected.unwrap_or(0) / (1024 * 1024)
-                ));
-            }
-        },
-    )?;
+    let size = net::fetch_file_resumable(url, dest, expected, 600, 8, move |have| {
+        // 大文件下载期间每 4 MB 向搭建日志报一次进度，面板能实时看到。
+        if have >= last_reported + 4 * 1024 * 1024 {
+            last_reported = have;
+            push(&task_for_progress, format!(
+                "server.jar 下载中：{} / {} MB",
+                have / (1024 * 1024),
+                expected.map(|total| total / (1024 * 1024)).unwrap_or(0)
+            ));
+        }
+    })?;
     if let Some(total) = expected {
         if total > 0 && size != total {
             return Err(format!(
@@ -600,17 +607,93 @@ fn download_vanilla_server(task: &Arc<Mutex<Task>>, dir: &Path, game: &str) -> R
             ));
         }
     }
-    if let Some(sha1) = sha1 {
-        let actual = file_sha1(&dest)?;
-        if !actual.eq_ignore_ascii_case(&sha1) {
-            let _ = std::fs::remove_file(&dest);
-            return Err(format!(
-                "server.jar SHA-1 校验失败：本地 {actual} ≠ 官方 {sha1}（已删除损坏文件，请重试）"
-            ));
-        }
-        push(task, "server.jar SHA-1 校验通过".to_owned());
-    }
     Ok(size)
+}
+
+fn download_vanilla_server(task: &Arc<Mutex<Task>>, dir: &Path, game: &str) -> Result<u64, String> {
+    let dest = dir.join("server.jar");
+    let mut sources: Vec<(String, Option<String>, Option<u64>)> = Vec::new();
+    match vanilla_meta(game) {
+        Ok((url, sha1, size)) => {
+            push(task, format!(
+                "官方 server.jar 地址：{url}（约 {} MB）",
+                size.unwrap_or(0) / (1024 * 1024)
+            ));
+            sources.push((url, sha1.clone(), size));
+            // 官方源失败时换镜像，但哈希仍用官方清单里的那一份。
+            sources.push((mirror_server_url(game), sha1, size));
+        }
+        Err(error) => {
+            push(task, format!("读取 Mojang 版本清单失败：{error}"));
+            push(
+                task,
+                "改为从 BMCLAPI 镜像下载（拿不到官方 SHA-1，只能校验 ZIP 结构，请自行确认来源）"
+                    .to_owned(),
+            );
+            sources.push((mirror_server_url(game), None, None));
+        }
+    }
+    let total_sources = sources.len();
+    let mut failures: Vec<String> = Vec::new();
+    for (index, (url, sha1, size)) in sources.into_iter().enumerate() {
+        if index > 0 {
+            push(task, format!("切换备用源（{}/{}）：{url}", index + 1, total_sources));
+            // 换源必须重下：不同源的字节流不保证能拼在一起。
+            let _ = std::fs::remove_file(&dest);
+        }
+        match fetch_server_jar(task, &dest, &url, size) {
+            Ok(bytes) => {
+                match sha1.as_deref() {
+                    Some(expected) => {
+                        let actual = file_sha1(&dest)?;
+                        if !actual.eq_ignore_ascii_case(expected) {
+                            let _ = std::fs::remove_file(&dest);
+                            failures.push(format!("SHA-1 不符（{actual}）"));
+                            push(task, format!("  校验失败：SHA-1 {actual} ≠ 官方 {expected}，已删除"));
+                            continue;
+                        }
+                        push(task, "server.jar SHA-1 校验通过".to_owned());
+                    }
+                    None => {
+                        if !looks_like_jar(&dest) {
+                            let _ = std::fs::remove_file(&dest);
+                            failures.push("下载内容不是 ZIP/JAR".to_owned());
+                            push(task, "  校验失败：内容不是 ZIP/JAR，已删除".to_owned());
+                            continue;
+                        }
+                        push(task, "server.jar 结构校验通过（无官方哈希对照）".to_owned());
+                    }
+                }
+                return Ok(bytes);
+            }
+            Err(error) => {
+                failures.push(error.clone());
+                push(task, format!("  下载失败：{error}"));
+            }
+        }
+    }
+    Err(format!(
+        "server.jar 所有来源都失败：{}",
+        if failures.is_empty() {
+            "未知原因".to_owned()
+        } else {
+            failures.join("；")
+        }
+    ))
+}
+
+/// 没有官方 SHA-1 时的最低限度校验：ZIP 本地文件头魔数 + 合理体积。
+fn looks_like_jar(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0_u8; 4];
+    if file.read_exact(&mut magic).is_err() {
+        return false;
+    }
+    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    &magic == b"PK\x03\x04" && size > 5 * 1024 * 1024
 }
 
 /// 流式 SHA-1（零依赖实现），用于校验 60 MB 的官方 server.jar。

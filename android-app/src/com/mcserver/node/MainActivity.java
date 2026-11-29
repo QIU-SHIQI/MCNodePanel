@@ -261,7 +261,12 @@ public class MainActivity extends Activity {
                 builder.environment().put("MC_NODE_EXTERNAL_DIR", externalFiles.getAbsolutePath());
             }
             // 0.5.0：本地 HTTPS 下载桥，节点通过它访问 Fabric Meta / Mojang。
-            int bridgePort = NetBridge.start(getFilesDir());
+            // 0.5.7：把外部私有目录与共享存储也交给下载桥——实例可以建在
+            // /storage/emulated/0/MCNode 下，搭建依赖与 server.jar 必须能落到那里。
+            int bridgePort = NetBridge.start(
+                    getFilesDir(),
+                    getExternalFilesDir(null),
+                    new File("/storage/emulated/0"));
             if (bridgePort > 0) {
                 builder.environment().put("MC_NODE_NET_BRIDGE",
                         "http://127.0.0.1:" + bridgePort);

@@ -168,6 +168,11 @@ fn parse_cpu_fields(rest: &str) -> Option<(u64, u64)> {
 /// 读 /proc/stat：返回 (全核 total, 全核 idle, [(每核 total, 每核 idle)])。
 fn read_cpu_stat() -> Option<(u64, u64, Vec<(u64, u64)>)> {
     let text = std::fs::read_to_string("/proc/stat").ok()?;
+    parse_cpu_stat(&text)
+}
+
+/// 从 /proc/stat 文本里解析，抽出来便于单测。
+fn parse_cpu_stat(text: &str) -> Option<(u64, u64, Vec<(u64, u64)>)> {
     let mut overall: Option<(u64, u64)> = None;
     let mut cores: Vec<(u64, u64)> = Vec::new();
     for line in text.lines() {
@@ -199,6 +204,56 @@ fn process_cpu_jiffies(pid: u32) -> Option<u64> {
     let utime: u64 = fields.get(11)?.parse().ok()?;
     let stime: u64 = fields.get(12)?.parse().ok()?;
     Some(utime.saturating_add(stime))
+}
+
+/// /proc/stat 读不到时（部分定制 ROM 会拦），退而从
+/// /sys/devices/system/cpu/possible 或并行度拿核数。
+fn detected_cores() -> usize {
+    if let Ok(text) = std::fs::read_to_string("/sys/devices/system/cpu/possible") {
+        // 形如 "0-7" 或 "0-3,5"
+        let mut total = 0_usize;
+        for part in text.trim().split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            match part.split_once('-') {
+                Some((start, end)) => {
+                    if let (Ok(start), Ok(end)) =
+                        (start.parse::<usize>(), end.parse::<usize>())
+                    {
+                        total += end.saturating_sub(start) + 1;
+                    }
+                }
+                None => total += 1,
+            }
+        }
+        if total > 0 {
+            return total;
+        }
+    }
+    std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+}
+
+/// 1 分钟负载均值（读不到返回 None）。
+fn load_percent(cores: usize) -> Option<f64> {
+    let text = std::fs::read_to_string("/proc/loadavg").ok()?;
+    let first: f64 = text.split_whitespace().next()?.parse().ok()?;
+    let cores = cores.max(1) as f64;
+    Some(((first / cores) * 100.0).clamp(0.0, 100.0).round_then_one_decimal())
+}
+
+/// f64 保留一位小数（不引入第三方 crate）。
+trait RoundOne {
+    fn round_then_one_decimal(self) -> f64;
+}
+
+impl RoundOne for f64 {
+    fn round_then_one_decimal(self) -> f64 {
+        (self * 10.0).round() / 10.0
+    }
 }
 
 /// 由差分算出百分比，保留一位小数。
@@ -294,10 +349,24 @@ pub fn snapshot(root: &Path) -> Json {
     }
 
     // ---- CPU：与上一次采样差分 ----
-    let (cpu_total, cpu_idle, cores_now) = read_cpu_stat().unwrap_or((0, 0, Vec::new()));
+    // 直接读文件而不是调 read_cpu_stat()，这样失败原因能带到面板上：
+    // 到底是定制 ROM 拦了 /proc/stat，还是内容格式不认识。
+    let (cpu_total, cpu_idle, cores_now, stat_error) = match std::fs::read_to_string("/proc/stat") {
+        Ok(text) => match parse_cpu_stat(&text) {
+            Some((total, idle, cores)) => (total, idle, cores, None),
+            None => (0, 0, Vec::new(), Some("内容格式无法识别".to_owned())),
+        },
+        Err(error) => (0, 0, Vec::new(), Some(error.to_string())),
+    };
+    let cores = if cores_now.is_empty() {
+        detected_cores()
+    } else {
+        cores_now.len()
+    };
     let previous = CPU_PREV.lock().ok().and_then(|guard| guard.clone());
     let mut cpu_ready = false;
     let mut cpu_percent = 0.0_f64;
+    let mut cpu_source = "stat";
     let mut per_core: Vec<Json> = Vec::new();
     let mut proc_percent_map: BTreeMap<u32, f64> = BTreeMap::new();
     if let Some(prev) = previous.as_ref() {
@@ -325,6 +394,19 @@ pub fn snapshot(root: &Path) -> Json {
                 let delta = jiffies.saturating_sub(*prev.procs.get(pid).unwrap_or(jiffies));
                 proc_percent_map.insert(*pid, proc_percent(delta, delta_ms));
             }
+        }
+    }
+    // /proc/stat 拿不到（多见于定制 ROM 的 SELinux 限制）时，退而用
+    // 1 分钟负载 / 核数估算，并在接口里标记 source=loadavg，让 UI 说清楚
+    // 这是估算值而不是实测占用。
+    if cpu_total == 0 {
+        match load_percent(cores) {
+            Some(percent) => {
+                cpu_source = "loadavg";
+                cpu_percent = percent;
+                cpu_ready = true;
+            }
+            None => cpu_source = "none",
         }
     }
     if let Ok(mut guard) = CPU_PREV.lock() {
@@ -402,7 +484,10 @@ pub fn snapshot(root: &Path) -> Json {
             // ready=false 表示这是第一次采样（还没有上一轮可做差），前端显示「测量中」。
             "ready" => cpu_ready,
             "percent" => cpu_percent,
-            "cores" => cores_now.len(),
+            "cores" => cores as u64,
+            // stat=实测 / loadavg=按负载估算 / none=两个都读不到
+            "source" => cpu_source,
+            "error" => stat_error.unwrap_or_default(),
             "node_percent" => node_cpu,
             "java_percent" => java_cpu,
             "per_core" => Json::Arr(per_core),

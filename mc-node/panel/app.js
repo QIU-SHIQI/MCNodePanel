@@ -337,8 +337,16 @@
     var cpu = data.cpu || {};
     var cpuBar = $('metrics-cpu-bar');
     var cores = Number(cpu.cores) || 0;
-    $('metrics-cpu-label').textContent = 'CPU 占用' + (cores > 0 ? '（' + cores + ' 核）' : '');
-    if (cpu.ready === false) {
+    var cpuSource = cpu.source || 'stat';
+    var cpuLabel = 'CPU 占用' + (cores > 0 ? '（' + cores + ' 核' : '（');
+    // /proc/stat 被 ROM 拦掉时后端会给负载估算值，标签必须写清楚来源
+    cpuLabel += cpuSource === 'loadavg' ? ' · 负载估算）' : '）';
+    $('metrics-cpu-label').textContent = cpuLabel;
+    if (cpuSource === 'none') {
+      cpuBar.style.width = '0%';
+      cpuBar.classList.remove('hot');
+      $('metrics-cpu-text').textContent = '读取失败' + (cpu.error ? '：' + cpu.error : '');
+    } else if (cpu.ready === false) {
       cpuBar.style.width = '0%';
       cpuBar.classList.remove('hot');
       $('metrics-cpu-text').textContent = '测量中…';
@@ -346,7 +354,7 @@
       var cpuPercent = Number(cpu.percent) || 0;
       cpuBar.style.width = Math.max(0, Math.min(100, cpuPercent)) + '%';
       cpuBar.classList.toggle('hot', cpuPercent >= 85);
-      $('metrics-cpu-text').textContent = cpuPercent + '%（节点 '
+      $('metrics-cpu-text').textContent = (cpuSource === 'loadavg' ? '≈' : '') + cpuPercent + '%（节点 '
         + (Number(cpu.node_percent) || 0).toFixed(1) + '% · 服务端 '
         + (Number(cpu.java_percent) || 0).toFixed(1) + '%）';
     }
@@ -2305,11 +2313,11 @@
     launch.jars = (data && data.jars) || [];
     launch.conf = (data && data.conf) || {};
     $('launch-crumb').textContent = (data && data.dir) || '';
-    $('launch-note').textContent = [
+    fillNote($('launch-note'), [
       '手动设置启动文件：先把完整服务端上传到实例目录，再在这里选或填。',
       '保存会写入实例目录的 ' + ((data && data.conf_name) || 'mcnode.conf') + '，与在文件管理里直接编辑等价。',
       (data && data.game_jar_hint) || ''
-    ].join('\n');
+    ].join('\n'));
     $('launch-jar').value = launch.conf.jar || '';
     $('launch-main').value = launch.conf.main || '';
     $('launch-gamejar').value = launch.conf.game_jar || '';
@@ -2469,7 +2477,7 @@
     } else {
       note += '\n当前 online-mode=false：按 OfflinePlayer:玩家名 推导离线 UUID，直接填玩家名即可。';
     }
-    $('white-note').textContent = note;
+    fillNote($('white-note'), note);
 
     var box = $('white-list');
     box.innerHTML = '';
@@ -2645,9 +2653,9 @@
     $('backups-count').textContent = items.length
       ? items.length + ' 份，共 ' + fmtBytes(data.total_size || 0)
       : '还没有备份';
-    $('backups-note').textContent = '备份存放在实例目录的 backups/ 里，是标准 ZIP，可以点「下载」存到电脑上。'
+    fillNote($('backups-note'), '备份存放在实例目录的 backups/ 里，是标准 ZIP，可以点「下载」存到电脑上。'
       + '\n回档会覆盖当前世界：系统会先把当前存档自动备份一份（列表里显示为「回档前自动备份」），'
-      + '所以回错了还能再回档回来。运行中的服务器会先停服（触发存盘）再操作，完成后自动重启。';
+      + '所以回错了还能再回档回来。运行中的服务器会先停服（触发存盘）再操作，完成后自动重启。');
 
     var box = $('backups-list');
     box.innerHTML = '';
@@ -2871,6 +2879,34 @@
   var tunnelSeq = 0;
   var tunnelLast = {};
 
+  /* 说明类文本统一入口：短的直接显示，长的折成 <details>，
+     避免在手机上一条说明就把整屏吃掉（用户反馈的核心问题）。 */
+  function fillNote(el, text) {
+    if (!el) {
+      return;
+    }
+    var content = String(text == null ? '' : text);
+    el.textContent = '';
+    if (content.length <= 150) {
+      el.textContent = content;
+      return;
+    }
+    var details = document.createElement('details');
+    details.className = 'note-fold';
+    var summary = document.createElement('summary');
+    var firstLine = content.split('\n')[0];
+    if (firstLine.length > 24) {
+      firstLine = firstLine.slice(0, 24) + '…';
+    }
+    summary.textContent = firstLine + '（点击展开，共 ' + content.length + ' 字）';
+    details.appendChild(summary);
+    var body = document.createElement('div');
+    body.className = 'note-body';
+    body.textContent = content;
+    details.appendChild(body);
+    el.appendChild(details);
+  }
+
   function fmtUptime(seconds) {
     var total = Math.max(0, Math.floor(Number(seconds) || 0));
     var hours = Math.floor(total / 3600);
@@ -3067,10 +3103,10 @@
     var mods = data.mods || [];
     var dir = data.dir || 'horizon-mods';
     $('mods-crumb').textContent = mods.length + ' 个 · ' + dir + '/';
-    $('mods-note').textContent = 'Horizon 服务端 mod 是 wasm32 编译出的 .hmod 组件，放到实例目录的 '
+    fillNote($('mods-note'), 'Horizon 服务端 mod 是 wasm32 编译出的 .hmod 组件，放到实例目录的 '
       + dir + '/ 后由 Horizon 内置加载器加载；启用状态写在 '
       + (data.index || 'horizon-mods.txt') + ' 的 mod.<id>:true|false。'
-      + '\n上传后默认启用，改动需重启实例生效；面板按「文件名去掉 .hmod」作为 mod id。';
+      + '\n上传后默认启用，改动需重启实例生效；面板按「文件名去掉 .hmod」作为 mod id。');
 
     var box = $('mods-list');
     box.innerHTML = '';

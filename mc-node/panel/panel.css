@@ -1832,3 +1832,114 @@ button:disabled {
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+/* ---- 0.5.7：说明折叠 + 全尺寸适配 ---- */
+
+/* 长说明默认收起成一行，点开才展开。
+   手机上一条 500 字的说明足以吃掉整屏，这是本次用户反馈的核心问题。 */
+.note-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  color: var(--brand);
+  font-size: 12px;
+  line-height: 1.6;
+  cursor: pointer;
+  list-style: none;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+.note-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.note-fold > summary::before {
+  content: '▸';
+  font-size: 10px;
+  line-height: 1;
+  transition: transform 0.15s ease;
+}
+
+.note-fold[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.note-fold .note-body {
+  margin-top: 6px;
+  white-space: pre-line;
+  opacity: 0.92;
+}
+
+/* 平板/窄窗口：留白收紧，避免内容被挤成一条 */
+@media (max-width: 640px) {
+  main {
+    padding: 12px 12px 56px;
+  }
+
+  .topbar {
+    padding: 10px 12px;
+    gap: 6px 10px;
+  }
+
+  .topbar-actions {
+    gap: 6px;
+  }
+
+  .topbar-actions button {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  /* 局域网地址单独占一行，避免把按钮挤到看不见 */
+  .lan {
+    order: 3;
+    flex-basis: 100%;
+    max-width: 100%;
+  }
+
+  .drawer-head {
+    padding: 10px 12px;
+  }
+
+  .drawer-body {
+    padding: 10px 12px 40px;
+  }
+
+  .stats {
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  }
+
+  .metric-head {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
+  .file-row {
+    flex-wrap: wrap;
+  }
+
+  .tunnel-log {
+    height: 38vh;
+  }
+}
+
+/* 横屏手机 / 小高度窗口：竖向空间比宽度更紧张 */
+@media (max-height: 560px) {
+  main {
+    padding-bottom: 32px;
+  }
+
+  .drawer-body {
+    padding-bottom: 24px;
+  }
+
+  .tunnel-log {
+    height: 30vh;
+  }
+
+  .metric-track {
+    height: 8px;
+  }
+}
