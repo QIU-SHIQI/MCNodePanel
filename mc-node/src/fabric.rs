@@ -111,6 +111,20 @@ pub fn write_eula(dir: &Path) -> std::io::Result<()> {
     fs::write(dir.join("eula.txt"), "# 由 MC Node 自动生成\neula=true\n")
 }
 
+/// 极限模式不是合法的 `gamemode` 值：Java 版要写
+/// `gamemode=survival` + `hardcore=true`，难度由服务端强制为 hard。
+pub fn game_mode_parts(mode: &str) -> (&'static str, bool) {
+    if mode.trim().eq_ignore_ascii_case("hardcore") {
+        return ("survival", true);
+    }
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "creative" => ("creative", false),
+        "adventure" => ("adventure", false),
+        "spectator" => ("spectator", false),
+        _ => ("survival", false),
+    }
+}
+
 /// Java 版服务端配置（与 pumpkin.toml 完全不同的键）。
 pub fn write_server_properties(
     dir: &Path,
@@ -122,8 +136,11 @@ pub fn write_server_properties(
     view_distance: u32,
     online_mode: bool,
 ) -> std::io::Result<()> {
+    let (gamemode, hardcore) = game_mode_parts(game_mode);
+    let difficulty = if hardcore { "hard" } else { difficulty.trim() };
     let content = format!(
-        "# 由 MC Node 生成（Fabric / Java 版）\nserver-port={game_port}\nmotd={motd}\ngamemode={game_mode}\ndifficulty={difficulty}\nmax-players={max_players}\nview-distance={view_distance}\nonline-mode={}\nlevel-name=world\nallow-nether=true\nspawn-protection=0\nsync-chunk-writes=false\nwhite-list=false\nenforce-whitelist=false\n",
+        "# 由 MC Node 生成（Fabric / Java 版）\nserver-port={game_port}\nmotd={motd}\ngamemode={gamemode}\ndifficulty={difficulty}\nhardcore={}\nmax-players={max_players}\nview-distance={view_distance}\nonline-mode={}\nlevel-name=world\nallow-nether=true\nspawn-protection=0\nsync-chunk-writes=false\nwhite-list=false\nenforce-whitelist=false\n",
+        if hardcore { "true" } else { "false" },
         if online_mode { "true" } else { "false" }
     );
     fs::write(dir.join("server.properties"), content)

@@ -836,12 +836,20 @@ fn fabric_fail(console: &Arc<Mutex<Console>>, error: String) -> Result<(), Strin
             }
         };
         let simulation = request.view_distance.saturating_sub(1).max(2);
+        // 0.6.5：极限模式不是 gamemode 枚举值，Pumpkin / Horizon 用顶层 hardcore=true。
+        let hardcore = request.game_mode.trim().eq_ignore_ascii_case("hardcore");
+        let mode_value = if hardcore {
+            "Survival".to_owned()
+        } else {
+            pascal_or(&request.game_mode, "Survival")
+        };
         let overrides = vec![
             ("motd".to_owned(), pumpkin::quote(&request.motd)),
             (
                 "default_gamemode".to_owned(),
-                pumpkin::quote(&pascal_or(&request.game_mode, "Survival")),
+                pumpkin::quote(&mode_value),
             ),
+            ("hardcore".to_owned(), hardcore.to_string()),
             (
                 "default_difficulty".to_owned(),
                 pumpkin::quote(&pascal_or(&request.difficulty, "Normal")),
@@ -904,6 +912,12 @@ fn fabric_fail(console: &Arc<Mutex<Console>>, error: String) -> Result<(), Strin
             // 0.2.6：Horizon 专用服从工作目录读 server.properties 与 eula.txt，按创建参数生成。
             // pumpkin.toml 仍保留，把 engine 改成 "pumpkin" 即可回退到旧引擎。
             prepare_horizon_instance(&dir, meta.game_port).map_err(|e| e.to_string())?;
+            let (horizon_mode, horizon_hardcore) = crate::fabric::game_mode_parts(&request.game_mode);
+            let horizon_difficulty = if horizon_hardcore {
+                "hard".to_owned()
+            } else {
+                request.difficulty.trim().to_lowercase()
+            };
             let properties = format!(
                 "# MC Node 生成：Horizon 26.3 专用服配置\n\
                  motd={}\n\
@@ -913,6 +927,7 @@ fn fabric_fail(console: &Arc<Mutex<Console>>, error: String) -> Result<(), Strin
                  max-players={}\n\
                  difficulty={}\n\
                  gamemode={}\n\
+                 hardcore={}\n\
                  view-distance={}\n\
                  simulation-distance={}\n\
                  white-list=false\n\
@@ -921,8 +936,9 @@ fn fabric_fail(console: &Arc<Mutex<Console>>, error: String) -> Result<(), Strin
                 meta.game_port,
                 flag(request.online_mode),
                 request.max_players,
-                request.difficulty.trim().to_lowercase(),
-                request.game_mode.trim().to_lowercase(),
+                horizon_difficulty,
+                horizon_mode,
+                if horizon_hardcore { "true" } else { "false" },
                 request.view_distance,
                 simulation,
             );

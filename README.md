@@ -23,13 +23,13 @@ APK 不含任何 Mojang 代码与资源，需要你自己合法准备 26.3 游�
 
 | 项目 | 值 |
 |---|---|
-| 文件 | `mc-node-0.6.4.apk` |
-| 版本 | 0.6.4（versionCode 36） |
+| 文件 | `mc-node-0.6.5.apk` |
+| 版本 | 0.6.5（versionCode 37） |
 | 大小 | 512,371,623 字节（约 489 MiB，含内置 frpc） |
-| SHA-256 | `52b2ec81b9544795d0516373868de55f5f5f4410ae6cdc689c6090f2c27275cb` |
+| SHA-256 | `f5ee2ac93be7ebd5b126899678b1543aac90a18a358d8e73eeec73dbcf21cecb` |
 | 最低系统 | Android 8.0（API 26），arm64-v8a |
 
-安装前请核对哈希：`sha256sum mc-node-0.6.4.apk`。这是自签名构建，与历史版本同签名，可直接覆盖升级。
+安装前请核对哈希：`sha256sum mc-node-0.6.5.apk`。这是自签名构建，与历史版本同签名，可直接覆盖升级。
 
 ### 版本命名规则
 
@@ -1395,6 +1395,33 @@ POST /api/tunnel/config   -> 可传 enabled: ["123","456"]
   `in_use` / `public_game` 字段，前端按这些分栏与过滤。
 
 > 版本 `0.6.4` / `versionCode 36`；仍未上真机验证。
+
+## 六·二十六、0.6.5：新建实例支持极限模式
+
+新建实例的「游戏模式」下拉以前只有 survival / creative / adventure / spectator，
+缺了极限模式。现在加了 `hardcore（极限模式 · 死亡即旁观）`，四个普通模式也顺手标了中文。
+
+**为什么不能直接写 `gamemode=hardcore`**：Java 版服务端根本没有这个合法值。
+极限模式是独立开关，正确写法是：
+
+```properties
+gamemode=survival
+difficulty=hard
+hardcore=true
+```
+
+所以加了 `fabric::game_mode_parts()` 做归一化，三处创建链路统一走它：
+
+| 引擎 | 落盘方式 |
+|---|---|
+| Fabric / Java | `server.properties` 写 `gamemode=survival` + `hardcore=true`，难度强制 hard |
+| Pumpkin（Rust） | `pumpkin.toml` 的 `default_gamemode="Survival"` + 顶层 `hardcore=true` |
+| Horizon 26.3 | `server.properties` 同上，`pumpkin.toml` 也保留 hardcore 覆盖 |
+
+已有的「设置」页 schema 里本来就有 `hardcore` 布尔项，所以创建后还能在那里单独开关。
+面板的实例元数据仍记 `hardcore`，方便识别这是极限模式的实例。
+
+> 版本 `0.6.5` / `versionCode 37`；仍未上真机验证。
 
 ## 九、许可证
 
