@@ -5129,10 +5129,6 @@
   }
 
   function bindPullRefresh() {
-    var refresh = document.getElementById('float-refresh');
-    if (refresh) {
-      refresh.onclick = refreshAll;
-    }
     window.addEventListener('touchstart', function (event) {
       var target = event.target;
       if (window.scrollY > 0 || !target || target.closest) {
