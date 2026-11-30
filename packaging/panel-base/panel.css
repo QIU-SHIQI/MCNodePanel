@@ -2819,3 +2819,36 @@ body > .console-page {
 .instance-head:hover .instance-name {
   color: var(--brand);
 }
+
+/* 0.8.1：详情页管理与文件组 + 内网穿透整页 */
+.cp-manage {
+  padding: 12px 14px;
+}
+.cp-manage-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.cp-manage-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tunnel-inline.drawer {
+  position: static;
+  inset: auto;
+  z-index: auto;
+  min-height: calc(100vh - 56px);
+  margin-left: 168px;
+  background: transparent;
+}
+@media (max-width: 900px) {
+  .tunnel-inline.drawer {
+    margin-left: 0;
+  }
+}
+
+body.tunnel-open main {
+  display: none;
+}

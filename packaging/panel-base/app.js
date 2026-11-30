@@ -768,6 +768,25 @@
       + (item.loader_version ? ' · Loader ' + item.loader_version : '');
     $('cp-log').textContent = '';
     $('cp-cmd').value = '';
+    var manageRow = $('cp-manage-row');
+    manageRow.innerHTML = '';
+    var manage = [
+      ['文件', 'primary', function () { openFiles(item); }],
+      ['设置', 'primary', function () { openSettings(item); }],
+      ['备份', 'primary', function () { openBackups(item); }],
+      ['配置同步', 'ghost', function () { openSync(item); }],
+      ['白名单', 'ghost', function () { openWhitelist(item); }],
+      ['Mods', 'ghost', function () { openMods(item); }]
+    ];
+    if (item.engine === 'fabric') {
+      manage.splice(1, 0,
+        ['在线搭建', 'primary', function () { openSetup(item); }],
+        ['启动文件', 'ghost', function () { openLaunch(item); }],
+        ['兼容修复', 'ghost', function () { openCompat(item); }]);
+    }
+    manage.forEach(function (spec) {
+      actionButton(manageRow, spec[0], spec[1], spec[2]);
+    });
     cpPoll();
     cpMetrics();
     cpOnline();
@@ -909,6 +928,9 @@
         document.getElementById('app-side').classList.remove('open');
         if (key === 'back') {
           closeConsole();
+          if ($('tunnel').classList.contains('tunnel-inline')) {
+            closeTunnel();
+          }
           setActiveNav('back');
           return;
         }
@@ -930,7 +952,7 @@
         if (key === 'sync') { openSync(item); }
         if (key === 'whitelist') { openWhitelist(item); }
         if (key === 'mods') { openMods(item); }
-        if (key === 'tunnel') { openTunnel(); }
+        if (key === 'tunnel') { openTunnelPage(); }
         if (key === 'metrics' || key === 'create') {
           closeConsole();
           setActiveNav(key);
@@ -3573,6 +3595,14 @@
       mode === 'dark' ? '已开启' : (mode === 'light' ? '已关闭' : '跟随系统');
   }
 
+  function openTunnelPage() {
+    closeConsole();
+    document.body.classList.add('tunnel-open');
+    $('tunnel').classList.add('tunnel-inline');
+    openTunnel();
+    setActiveNav('tunnel');
+  }
+
   function openTunnel() {
     show($('tunnel'));
     tunnelSeq = 0;
@@ -3593,6 +3623,11 @@
 
   function closeTunnel() {
     hide($('tunnel'));
+    if ($('tunnel').classList.contains('tunnel-inline')) {
+      $('tunnel').classList.remove('tunnel-inline');
+      document.body.classList.remove('tunnel-open');
+      setActiveNav('back');
+    }
     if (tunnelTimer) {
       window.clearInterval(tunnelTimer);
       tunnelTimer = null;
