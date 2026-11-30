@@ -343,21 +343,22 @@
     // /proc/stat 被 ROM 拦掉时后端会给负载估算值，标签必须写清楚来源
     cpuLabel += cpuSource === 'loadavg' ? ' · 负载估算）' : '）';
     $('metrics-cpu-label').textContent = cpuLabel;
+    var cpuNote = cpu.note ? (' · ' + cpu.note) : '';
     if (cpuSource === 'none') {
       cpuBar.style.width = '0%';
       cpuBar.classList.remove('hot');
-      $('metrics-cpu-text').textContent = '读取失败' + (cpu.error ? '：' + cpu.error : '');
+      $('metrics-cpu-text').textContent = '读取失败' + (cpu.error ? '：' + cpu.error : '') + cpuNote;
     } else if (cpu.ready === false) {
       cpuBar.style.width = '0%';
       cpuBar.classList.remove('hot');
-      $('metrics-cpu-text').textContent = '测量中…';
+      $('metrics-cpu-text').textContent = '测量中…' + cpuNote;
     } else {
       var cpuPercent = Number(cpu.percent) || 0;
       cpuBar.style.width = Math.max(0, Math.min(100, cpuPercent)) + '%';
       cpuBar.classList.toggle('hot', cpuPercent >= 85);
       $('metrics-cpu-text').textContent = (cpuSource === 'loadavg' ? '≈' : '') + cpuPercent + '%（节点 '
         + (Number(cpu.node_percent) || 0).toFixed(1) + '% · 服务端 '
-        + (Number(cpu.java_percent) || 0).toFixed(1) + '%）';
+        + (Number(cpu.java_percent) || 0).toFixed(1) + '%）' + cpuNote;
     }
 
     var ram = data.ram || {};
