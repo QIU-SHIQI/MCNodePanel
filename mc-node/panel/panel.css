@@ -2879,3 +2879,38 @@ body.tunnel-open main {
     display: block;
   }
 }
+
+/* 0.8.4：下拉刷新指示 + 悬浮刷新键 */
+.pull-indicator {
+  position: fixed;
+  left: 50%;
+  top: 0;
+  z-index: 200;
+  transform: translate(-50%, -60px);
+  padding: 8px 16px;
+  border-radius: 0 0 12px 12px;
+  background: var(--brand);
+  color: #fff;
+  font-size: 13px;
+  opacity: 0;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+  pointer-events: none;
+}
+.pull-indicator.show {
+  opacity: 1;
+}
+.float-refresh {
+  position: fixed;
+  right: 14px;
+  bottom: 18px;
+  z-index: 90;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--brand);
+  color: #fff;
+  font-size: 22px;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.24);
+  cursor: pointer;
+}

@@ -4892,6 +4892,7 @@
     $('console-close').onclick = closeConsole;
     setupGlobalSidebar();
     bindConsolePage();
+    bindPullRefresh();
     $('console-clear').onclick = clearConsole;
     $('console-send').onclick = sendConsoleCommand;
     $('console-autoscroll').onclick = function (event) {
@@ -5102,6 +5103,88 @@
         loadMetrics().catch(function () {});
       }, 3000);
     }
+  }
+
+  /* ---------------- 0.8.4：下拉刷新 + 悬浮刷新键 ---------------- */
+
+  var pullStart = null;
+  var pulling = false;
+
+  function refreshAll() {
+    loadStatus();
+    loadNet();
+    loadMetrics().catch(function () {});
+    if (cpState.item && document.body.classList.contains('cp-open')) {
+      cpPoll();
+      cpMetrics();
+      cpOnline();
+    }
+  }
+
+  function setPullText(text) {
+    var indicator = document.getElementById('pull-indicator');
+    if (indicator) {
+      indicator.textContent = text;
+    }
+  }
+
+  function bindPullRefresh() {
+    var refresh = document.getElementById('float-refresh');
+    if (refresh) {
+      refresh.onclick = refreshAll;
+    }
+    window.addEventListener('touchstart', function (event) {
+      var target = event.target;
+      if (window.scrollY > 0 || !target || target.closest) {
+        if (target && target.closest && target.closest('.app-side, .cp-log, .inline-console, .drawer')) {
+          return;
+        }
+      }
+      if (window.scrollY > 0) {
+        return;
+      }
+      pullStart = event.touches[0].clientY;
+      pulling = false;
+    }, { passive: true });
+    window.addEventListener('touchmove', function (event) {
+      if (pullStart === null) {
+        return;
+      }
+      var delta = event.touches[0].clientY - pullStart;
+      if (delta <= 0) {
+        return;
+      }
+      pulling = true;
+      var indicator = document.getElementById('pull-indicator');
+      if (indicator) {
+        indicator.style.transform = 'translate(-50%, ' + Math.min(delta * 0.5, 90) + 'px)';
+        indicator.classList.add('show');
+      }
+      setPullText(delta > 70 ? '松开刷新' : '下拉刷新');
+    }, { passive: true });
+    window.addEventListener('touchend', function () {
+      if (pullStart === null) {
+        return;
+      }
+      var need = pulling;
+      pullStart = null;
+      pulling = false;
+      var indicator = document.getElementById('pull-indicator');
+      if (!indicator) {
+        return;
+      }
+      if (need) {
+        setPullText('刷新中…');
+        refreshAll();
+        window.setTimeout(function () {
+          indicator.classList.remove('show');
+          indicator.style.transform = 'translate(-50%, -60px)';
+        }, 700);
+      } else {
+        indicator.classList.remove('show');
+        indicator.style.transform = 'translate(-50%, -60px)';
+      }
+    }, { passive: true });
   }
 
   if (document.readyState === 'loading') {
