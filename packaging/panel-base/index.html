@@ -30,6 +30,7 @@
     <span id="version" class="badge">v-</span>
   </div>
   <div class="topbar-actions">
+    <button id="nav-toggle" class="ghost" type="button" title="展开导航">☰ 导航</button>
     <span id="lan-url" class="lan">正在获取局域网地址…</span>
     <button id="open-tunnel" class="ghost" type="button" title="natfrp 内网穿透">内网穿透</button>
     <button id="theme-toggle" class="ghost" type="button" title="切换面板主题">主题：跟随系统</button>
@@ -46,6 +47,8 @@
     <div class="cp-side-sep"></div>
     <div class="cp-side-title">常用</div>
     <button type="button" class="cp-nav on" data-cp="console">控制台</button>
+    <button type="button" class="cp-nav" data-cp="metrics">资源监测</button>
+    <button type="button" class="cp-nav" data-cp="create">新建实例</button>
     <button type="button" class="cp-nav" data-cp="files">文件管理</button>
     <button type="button" class="cp-nav" data-cp="backups">备份管理</button>
     <button type="button" class="cp-nav" data-cp="players">玩家管理</button>
@@ -55,6 +58,10 @@
     <button type="button" class="cp-nav" data-cp="whitelist">白名单</button>
     <button type="button" class="cp-nav" data-cp="mods">Mods</button>
     <button type="button" class="cp-nav" data-cp="tunnel">内网穿透</button>
+    <div class="cp-side-sep"></div>
+    <div class="cp-side-title">面板</div>
+    <button type="button" class="cp-nav" data-cp="theme">切换主题</button>
+    <button type="button" class="cp-nav" data-cp="refresh">刷新数据</button>
     <div class="cp-side-foot" id="cp-foot">MC Node 面板</div>
   </aside>
 

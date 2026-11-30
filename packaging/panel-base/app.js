@@ -236,18 +236,7 @@
       + ' · API 端口 ' + (item.api_port === undefined ? '-' : item.api_port);
     card.appendChild(meta);
 
-    // 0.6.9：控制台与玩家是最常用的两个查看入口，从分组按钮里拆出来，
-    // 在实例卡片顶部单独占一行，打开列表就能直接点到。
-    var quick = document.createElement('div');
-    quick.className = 'instance-quick';
-    actionButton(quick, '控制台', 'primary', function () {
-      focusInline(item, 'console');
-    });
-    actionButton(quick, '玩家', 'primary', function () {
-      focusInline(item, 'players');
-    });
-    card.appendChild(quick);
-
+    // 0.7.6：内容直接常驻铺开，顶部快捷按钮与「打开完整…」链接都去掉。
     // 0.7.2：控制台与玩家常驻铺开，不再收起。
     buildInline(item, card);
 
@@ -300,6 +289,7 @@
 
   /* ---------------- 0.7.2：实例卡片内常驻展示控制台 / 玩家 ---------------- */
 
+  var INLINE_MAX_CHARS = 60000; // 控制台超过 6 万字符自动只保留最新部分
   var inlineCache = {};      // id -> { seq, text }，卡片重绘时保住日志游标
   var inlineWatch = [];      // 当前页面上的所有实例
   var inlineTimer = null;
@@ -320,7 +310,14 @@
     var box = el('div', 'instance-inline');
     box.dataset.id = item.id;
 
-    box.appendChild(el('div', 'inline-section-head', '控制台 · 实时'));
+    var consoleHead = el('div', 'inline-section-head');
+    consoleHead.appendChild(el('span', '', '控制台 · 实时'));
+    var clearButton = el('button', 'inline-clear', '清理');
+    clearButton.type = 'button';
+    clearButton.title = '清空这台实例的控制台日志';
+    clearButton.onclick = function () { clearInlineConsole(item.id); };
+    consoleHead.appendChild(clearButton);
+    box.appendChild(consoleHead);
     var pre = el('pre', 'inline-console mono', cached.text || '连接中…');
     box.appendChild(pre);
 
@@ -359,21 +356,30 @@
     box.appendChild(el('div', 'inline-section-head', '玩家 · 在线与统计'));
     box.appendChild(playersBox);
 
-    var links = el('div', 'inline-links');
-    var fullConsole = el('button', 'inline-full', '打开完整控制台 ↗');
-    fullConsole.type = 'button';
-    fullConsole.onclick = function () { openConsole(item); };
-    var fullPlayers = el('button', 'inline-full', '打开玩家详情页 ↗');
-    fullPlayers.type = 'button';
-    fullPlayers.onclick = function () { openPlayers(item); };
-    links.appendChild(fullConsole);
-    links.appendChild(fullPlayers);
-    box.appendChild(links);
-
     card.appendChild(box);
     inlineWatch.push({ id: item.id, seq: cached.seq, pre: pre, players: playersBox });
     // 立刻拉一次，不依赖定时器第一次 tick；避免长时间停在「连接中…」。
     pollInlineOne(item.id);
+  }
+
+  async function clearInlineConsole(id) {
+    try {
+      await api('POST', '/api/instances/' + encodeURIComponent(id)
+        + '/console/clear', {});
+    } catch (error) {
+      toast(error.message, true);
+      return;
+    }
+    for (var i = 0; i < inlineWatch.length; i++) {
+      if (inlineWatch[i].id !== id) {
+        continue;
+      }
+      inlineWatch[i].seq = 0;
+      inlineWatch[i].pre.textContent = '（控制台已清空）';
+      inlineCache[id] = { seq: 0, text: '' };
+      toast('控制台已清空');
+      return;
+    }
   }
 
   function focusInline(item, kind) {
@@ -435,6 +441,9 @@
           watch.seq = row.seq;
         }
       });
+      if (watch.pre.textContent.length > INLINE_MAX_CHARS) {
+        watch.pre.textContent = watch.pre.textContent.slice(-INLINE_MAX_CHARS);
+      }
       watch.pre.scrollTop = watch.pre.scrollHeight;
       inlineCache[id] = { seq: watch.seq, text: watch.pre.textContent };
     } catch (error) {
@@ -826,6 +835,9 @@
           cpState.seq = row.seq;
         }
       });
+      if (out.textContent.length > INLINE_MAX_CHARS) {
+        out.textContent = out.textContent.slice(-INLINE_MAX_CHARS);
+      }
       out.scrollTop = out.scrollHeight;
     } catch (error) {
       if ($('cp-log').textContent === '') {
@@ -866,19 +878,53 @@
     }
   }
 
+  function setupGlobalSidebar() {
+    var source = document.querySelector('#console-page .cp-side');
+    var host = document.getElementById('console-page');
+    if (!source || !host || document.getElementById('app-side')) {
+      return;
+    }
+    var aside = document.createElement('aside');
+    aside.id = 'app-side';
+    aside.className = 'cp-side app-side';
+    aside.innerHTML = source.innerHTML;
+    document.body.insertBefore(aside, host);
+    var toggle = document.getElementById('nav-toggle');
+    if (toggle) {
+      toggle.onclick = function () {
+        aside.classList.toggle('open');
+      };
+    }
+  }
+
+  function setActiveNav(key) {
+    Array.prototype.forEach.call(document.querySelectorAll('.cp-nav'), function (button) {
+      button.classList.toggle('on', button.getAttribute('data-cp') === key);
+    });
+  }
+
   function bindConsolePage() {
     Array.prototype.forEach.call(document.querySelectorAll('.cp-nav'), function (button) {
       button.onclick = function () {
         var key = button.getAttribute('data-cp');
         var item = cpState.item;
+        setActiveNav(key);
+        document.getElementById('app-side').classList.remove('open');
         if (key === 'back') {
           closeConsole();
+          setActiveNav('back');
           return;
         }
-        Array.prototype.forEach.call(document.querySelectorAll('.cp-nav'), function (other) {
-          other.classList.toggle('on', other === button);
-        });
         if (key === 'console') {
+          if (!cpState.item || !document.body.classList.contains('cp-open')) {
+            var first = cpState.item
+              || (state.status && state.status.instances && state.status.instances[0]);
+            if (!first) {
+              toast('还没有实例，先新建一个', true);
+              return;
+            }
+            openConsole(first);
+          }
           return;
         }
         if (key === 'files') { openFiles(item); }
@@ -888,6 +934,18 @@
         if (key === 'whitelist') { openWhitelist(item); }
         if (key === 'mods') { openMods(item); }
         if (key === 'tunnel') { openTunnel(); }
+        if (key === 'metrics' || key === 'create') {
+          closeConsole();
+          setActiveNav(key);
+          if (key === 'create') {
+            openCreateModal();
+          } else {
+            var card = document.getElementById('metrics');
+            if (card) { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+          }
+        }
+        if (key === 'theme') { cycleTheme(); }
+        if (key === 'refresh') { loadStatus(); loadMetrics(); }
       };
     });
     $('cp-start').onclick = function () { cpAct('start'); };
@@ -4801,6 +4859,7 @@
     $('theme-toggle').onclick = cycleTheme;
 
     $('console-close').onclick = closeConsole;
+    setupGlobalSidebar();
     bindConsolePage();
     $('console-clear').onclick = clearConsole;
     $('console-send').onclick = sendConsoleCommand;
