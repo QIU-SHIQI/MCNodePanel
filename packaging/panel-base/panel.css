@@ -2336,3 +2336,13 @@ button:disabled {
   text-align: right;
   margin-top: 10px;
 }
+
+/* 0.6.9：实例列表里的快捷查看（控制台 / 玩家） */
+.instance-quick {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0 2px;
+}
+.instance-quick button {
+  flex: 1;
+}

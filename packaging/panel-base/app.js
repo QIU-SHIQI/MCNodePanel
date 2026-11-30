@@ -229,6 +229,14 @@
       + ' · API 端口 ' + (item.api_port === undefined ? '-' : item.api_port);
     card.appendChild(meta);
 
+    // 0.6.9：控制台与玩家是最常用的两个查看入口，从分组按钮里拆出来，
+    // 在实例卡片顶部单独占一行，打开列表就能直接点到。
+    var quick = document.createElement('div');
+    quick.className = 'instance-quick';
+    actionButton(quick, '控制台', 'primary', function () { openConsole(item); });
+    actionButton(quick, '玩家', 'primary', function () { openPlayers(item); });
+    card.appendChild(quick);
+
     var actions = document.createElement('div');
     actions.className = 'instance-actions';
 
@@ -250,7 +258,6 @@
       ['启动', 'primary', function () { act(item.id, 'start'); }],
       ['停止', 'ghost', function () { act(item.id, 'stop'); }],
       ['重启', 'ghost', function () { act(item.id, 'restart'); }],
-      ['控制台', 'primary', function () { openConsole(item); }],
       ['日志', 'ghost', function () { showLogs(item); }]
     ]);
 
@@ -260,7 +267,6 @@
       ['备份', 'primary', function () { openBackups(item); }],
       ['配置同步', 'ghost', function () { openSync(item); }],
       ['白名单', 'ghost', function () { openWhitelist(item); }],
-      ['玩家', 'ghost', function () { openPlayers(item); }],
       ['Mods', 'ghost', function () { openMods(item); }]
     ];
     if (item.engine === 'fabric') {
