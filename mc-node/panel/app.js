@@ -200,6 +200,8 @@
     items.forEach(function (item) {
       list.appendChild(instanceCard(item));
     });
+    inlineWatch = [];
+    startInlinePolling();
   }
 
   function instanceCard(item) {
@@ -233,18 +235,16 @@
     // 在实例卡片顶部单独占一行，打开列表就能直接点到。
     var quick = document.createElement('div');
     quick.className = 'instance-quick';
-    actionButton(quick, '控制台', 'primary', function (button) {
-      toggleInline(item, 'console', button);
+    actionButton(quick, '控制台', 'primary', function () {
+      focusInline(item, 'console');
     });
-    actionButton(quick, '玩家', 'primary', function (button) {
-      toggleInline(item, 'players', button);
+    actionButton(quick, '玩家', 'primary', function () {
+      focusInline(item, 'players');
     });
     card.appendChild(quick);
 
-    // 0.7.0：内容直接铺在实例卡片里，不再跳抽屉。
-    var inline = document.createElement('div');
-    inline.className = 'instance-inline hidden';
-    card.appendChild(inline);
+    // 0.7.2：控制台与玩家常驻铺开，不再收起。
+    buildInline(item, card);
 
     var actions = document.createElement('div');
     actions.className = 'instance-actions';
@@ -293,198 +293,172 @@
     return card;
   }
 
-  /* ---------------- 0.7.0：实例卡片内直接展开控制台 / 玩家 ---------------- */
+  /* ---------------- 0.7.2：实例卡片内常驻展示控制台 / 玩家 ---------------- */
 
-  var inlineState = { id: '', kind: '', seq: 0, timer: null, box: null, button: null };
+  var inlineCache = {};      // id -> { seq, text }，卡片重绘时保住日志游标
+  var inlineWatch = [];      // 当前页面上的所有实例
+  var inlineTimer = null;
 
-  function closeInline() {
-    if (inlineState.timer) {
-      window.clearInterval(inlineState.timer);
-      inlineState.timer = null;
+  function el(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) {
+      node.className = className;
     }
-    if (inlineState.box) {
-      inlineState.box.classList.add('hidden');
-      inlineState.box.innerHTML = '';
+    if (text !== undefined && text !== null) {
+      node.textContent = text;
     }
-    if (inlineState.button) {
-      inlineState.button.classList.remove('on');
-    }
-    inlineState.id = '';
-    inlineState.kind = '';
-    inlineState.seq = 0;
-    inlineState.box = null;
-    inlineState.button = null;
+    return node;
   }
 
-  function toggleInline(item, kind, button) {
-    if (inlineState.id === item.id && inlineState.kind === kind) {
-      closeInline();
-      return;
-    }
-    closeInline();
-    var card = button.closest ? button.closest('.instance') : null;
-    var box = card ? card.querySelector('.instance-inline') : null;
-    if (!box) {
-      openConsole(item);
-      return;
-    }
-    inlineState.id = item.id;
-    inlineState.kind = kind;
-    inlineState.seq = 0;
-    inlineState.box = box;
-    inlineState.button = button;
-    button.classList.add('on');
-    box.classList.remove('hidden');
-    box.innerHTML = '';
-    if (kind === 'console') {
-      var pre = document.createElement('pre');
-      pre.className = 'inline-console mono';
-      pre.textContent = '连接中…';
-      box.appendChild(pre);
-      var row = document.createElement('div');
-      row.className = 'inline-cmd-row';
-      var input = document.createElement('input');
-      input.type = 'text';
-      input.placeholder = '输入命令，回车发送（如 list）';
-      var send = document.createElement('button');
-      send.type = 'button';
-      send.className = 'ghost';
-      send.textContent = '发送';
-      var sendCmd = async function () {
-        var text = input.value.trim();
-        if (!text || !inlineState.id) {
-          return;
-        }
-        input.value = '';
-        try {
-          await api('POST', '/api/instances/' + encodeURIComponent(inlineState.id)
-            + '/console', { line: text });
-        } catch (error) {
-          toast(error.message, true);
-        }
-      };
-      input.onkeydown = function (event) {
-        if (event.key === 'Enter') {
-          sendCmd();
-        }
-      };
-      send.onclick = sendCmd;
-      row.appendChild(input);
-      row.appendChild(send);
-      box.appendChild(row);
-      var full = document.createElement('button');
-      full.type = 'button';
-      full.className = 'inline-full';
-      full.textContent = '打开完整控制台 ↗';
-      full.onclick = function () {
-        closeInline();
-        openConsole(item);
-      };
-      box.appendChild(full);
-    }
-    pollInline();
-    inlineState.timer = window.setInterval(pollInline, 2000);
-  }
+  function buildInline(item, card) {
+    var cached = inlineCache[item.id] || { seq: 0, text: '' };
+    var box = el('div', 'instance-inline');
+    box.dataset.id = item.id;
 
-  function renderInlinePlayers(box, data) {
-    box.innerHTML = '';
-    var head = document.createElement('div');
-    head.className = 'inline-head';
-    var online = data.online || [];
-    head.textContent = '在线 ' + (Number(data.online_count) || 0)
-      + (Number(data.max_players) ? ' / ' + data.max_players : '')
-      + (online.length ? ' · ' + online.join('、') : ' · 暂无玩家在线');
-    box.appendChild(head);
-    var rows = data.players || [];
-    if (!rows.length) {
-      var empty = document.createElement('div');
-      empty.className = 'muted';
-      empty.textContent = '存档里还没有统计数据，玩家上线玩过之后才会出现。';
-      box.appendChild(empty);
-    }
-    rows.forEach(function (row) {
-      var line = document.createElement('div');
-      line.className = 'inline-player-row';
-      var name = document.createElement('strong');
-      name.textContent = (row.name || '玩家') + (row.online ? ' ●' : '');
-      var stat = document.createElement('span');
-      stat.textContent = '时长 ' + (row.play_text || '—')
-        + ' · 死亡 ' + (Number(row.deaths) || 0)
-        + ' · 击杀 ' + (Number(row.mob_kills) || 0)
-        + ' · 挖掘 ' + (Number(row.mined) || 0)
-        + ' · ' + (Number(row.distance_km) || 0) + ' km';
-      line.appendChild(name);
-      line.appendChild(stat);
-      box.appendChild(line);
-    });
-    var full = document.createElement('button');
-    full.type = 'button';
-    full.className = 'inline-full';
-    full.textContent = '打开玩家详情页 ↗';
-    var currentItem = itemFromId(inlineState.id);
-    full.onclick = function () {
-      closeInline();
-      openPlayers(currentItem);
+    box.appendChild(el('div', 'inline-section-head', '控制台 · 实时'));
+    var pre = el('pre', 'inline-console mono', cached.text || '连接中…');
+    box.appendChild(pre);
+
+    var row = el('div', 'inline-cmd-row');
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.placeholder = '输入命令，回车发送';
+    var send = el('button', 'ghost', '发送');
+    send.type = 'button';
+    var sendCmd = async function () {
+      var text = input.value.trim();
+      if (!text) {
+        return;
+      }
+      input.value = '';
+      try {
+        await api('POST', '/api/instances/' + encodeURIComponent(item.id)
+          + '/console', { line: text });
+        pollInlineOne(item.id);
+      } catch (error) {
+        toast(error.message, true);
+      }
     };
-    box.appendChild(full);
-  }
-
-  function itemFromId(id) {
-    var all = (state && state.instances) || [];
-    var list = Array.isArray(all) ? all : Object.keys(all).map(function (key) { return all[key]; });
-    for (var i = 0; i < list.length; i++) {
-      if (list[i].id === id) {
-        return list[i];
+    input.onkeydown = function (event) {
+      if (event.key === 'Enter') {
+        sendCmd();
       }
-    }
-    return { id: id, name: id };
+    };
+    send.onclick = sendCmd;
+    row.appendChild(input);
+    row.appendChild(send);
+    box.appendChild(row);
+
+    var playersBox = el('div', 'inline-players');
+    playersBox.appendChild(el('div', 'muted', '玩家读取中…'));
+    box.appendChild(el('div', 'inline-section-head', '玩家 · 在线与统计'));
+    box.appendChild(playersBox);
+
+    var links = el('div', 'inline-links');
+    var fullConsole = el('button', 'inline-full', '打开完整控制台 ↗');
+    fullConsole.type = 'button';
+    fullConsole.onclick = function () { openConsole(item); };
+    var fullPlayers = el('button', 'inline-full', '打开玩家详情页 ↗');
+    fullPlayers.type = 'button';
+    fullPlayers.onclick = function () { openPlayers(item); };
+    links.appendChild(fullConsole);
+    links.appendChild(fullPlayers);
+    box.appendChild(links);
+
+    card.appendChild(box);
+    inlineWatch.push({ id: item.id, seq: cached.seq, pre: pre, players: playersBox });
   }
 
-  async function pollInline() {
-    if (!inlineState.id || !inlineState.box) {
+  function focusInline(item, kind) {
+    var cards = document.querySelectorAll('.instance');
+    for (var i = 0; i < cards.length; i++) {
+      var box = cards[i].querySelector('.instance-inline');
+      if (!box || box.dataset.id !== item.id) {
+        continue;
+      }
+      var target = kind === 'console'
+        ? box.querySelector('.inline-console')
+        : box.querySelector('.inline-players');
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
       return;
     }
-    var id = inlineState.id;
-    var kind = inlineState.kind;
+  }
+
+  function startInlinePolling() {
+    if (inlineTimer) {
+      window.clearInterval(inlineTimer);
+    }
+    inlineTimer = window.setInterval(pollInlineAll, 2000);
+    pollInlineAll();
+  }
+
+  async function pollInlineAll() {
+    for (var i = 0; i < inlineWatch.length; i++) {
+      pollInlineOne(inlineWatch[i].id);
+    }
+  }
+
+  async function pollInlineOne(id) {
+    var watch = null;
+    for (var i = 0; i < inlineWatch.length; i++) {
+      if (inlineWatch[i].id === id) {
+        watch = inlineWatch[i];
+        break;
+      }
+    }
+    if (!watch) {
+      return;
+    }
+    var base = '/api/instances/' + encodeURIComponent(id);
     try {
-      if (kind === 'console') {
-        var data = await api('GET', '/api/instances/' + encodeURIComponent(id)
-          + '/console?since=' + inlineState.seq + '&limit=80');
-        if (id !== inlineState.id || kind !== inlineState.kind) {
-          return;
+      var data = await api('GET', base + '/console?since=' + watch.seq + '&limit=80');
+      (data.lines || []).forEach(function (row) {
+        if (row.text) {
+          watch.pre.textContent += (watch.pre.textContent === '连接中…' ? '' : '\n') + row.text;
         }
-        var pre = inlineState.box.querySelector('.inline-console');
-        if (!pre) {
-          return;
+        if (row.seq) {
+          watch.seq = row.seq;
         }
-        (data.lines || []).forEach(function (line) {
-          var text = line.text || '';
-          if (text) {
-            pre.textContent += (pre.textContent === '连接中…' ? '' : '\n') + text;
-          }
-          if (line.seq) {
-            inlineState.seq = line.seq;
-          }
-        });
-        var lines = pre.textContent.split('\n');
-        if (lines.length > 80) {
-          pre.textContent = lines.slice(lines.length - 80).join('\n');
-        }
-        pre.scrollTop = pre.scrollHeight;
-      } else {
-        var players = await api('GET', '/api/instances/' + encodeURIComponent(id) + '/players');
-        if (id !== inlineState.id || kind !== inlineState.kind) {
-          return;
-        }
-        renderInlinePlayers(inlineState.box, players);
+      });
+      var lines = watch.pre.textContent.split('\n');
+      if (lines.length > 80) {
+        watch.pre.textContent = lines.slice(lines.length - 80).join('\n');
       }
+      watch.pre.scrollTop = watch.pre.scrollHeight;
+      inlineCache[id] = { seq: watch.seq, text: watch.pre.textContent };
     } catch (error) {
-      if (inlineState.box && inlineState.kind === 'console') {
-        var out = inlineState.box.querySelector('.inline-console');
-        if (out && out.textContent === '连接中…') {
-          out.textContent = '读取失败：' + error.message;
-        }
+      if (watch.pre.textContent === '连接中…') {
+        watch.pre.textContent = '读取失败：' + error.message;
       }
+    }
+    try {
+      var players = await api('GET', base + '/players');
+      var online = players.online || [];
+      watch.players.innerHTML = '';
+      watch.players.appendChild(el('div', 'inline-head',
+        '在线 ' + (Number(players.online_count) || 0)
+        + (Number(players.max_players) ? ' / ' + players.max_players : '')
+        + (online.length ? ' · ' + online.join('、') : ' · 暂无玩家在线')));
+      var rows = players.players || [];
+      if (!rows.length) {
+        watch.players.appendChild(el('div', 'muted', '存档里还没有统计数据。'));
+      }
+      rows.forEach(function (row) {
+        var line = el('div', 'inline-player-row');
+        line.appendChild(el('strong', '',
+          (row.name || '玩家') + (row.online ? ' ●' : '')));
+        line.appendChild(el('span', '',
+          '时长 ' + (row.play_text || '—')
+          + ' · 死亡 ' + (Number(row.deaths) || 0)
+          + ' · 击杀 ' + (Number(row.mob_kills) || 0)
+          + ' · 挖掘 ' + (Number(row.mined) || 0)
+          + ' · ' + (Number(row.distance_km) || 0) + ' km'));
+        watch.players.appendChild(line);
+      });
+    } catch (error) {
+      watch.players.textContent = '玩家读取失败：' + error.message;
     }
   }
 
@@ -747,9 +721,6 @@
   }
 
   function openConsole(item) {
-    if (typeof closeInline === 'function') {
-      closeInline();
-    }
     cpState.item = item;
     cpState.seq = 0;
     cpState.tick = 0;

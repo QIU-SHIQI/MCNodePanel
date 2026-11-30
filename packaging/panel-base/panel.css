@@ -2624,3 +2624,25 @@ body.cp-open main {
     max-height: 48vh;
   }
 }
+
+/* 0.7.2：常驻行的分节标题与链接 */
+.inline-section-head {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin: 2px 0 6px;
+}
+.inline-section-head:not(:first-child) {
+  margin-top: 12px;
+}
+.inline-players {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.inline-links {
+  display: flex;
+  gap: 12px;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
