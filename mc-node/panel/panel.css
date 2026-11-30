@@ -2364,7 +2364,6 @@ button:disabled {
 }
 .inline-console {
   margin: 0;
-  max-height: 190px;
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-all;
@@ -2559,7 +2558,6 @@ body.cp-open main {
 .cp-log {
   flex: 1;
   min-height: 320px;
-  max-height: 58vh;
   overflow: auto;
   margin: 0;
   padding: 10px 12px;
@@ -2620,9 +2618,6 @@ body.cp-open main {
   .cp-metrics {
     grid-template-columns: 1fr;
   }
-  .cp-log {
-    max-height: 48vh;
-  }
 }
 
 /* 0.7.2：常驻行的分节标题与链接 */
@@ -2649,8 +2644,10 @@ body.cp-open main {
 
 /* 0.7.3：总览旁的新建按钮 + 独立创建弹窗 */
 .new-instance-btn {
-  margin-left: auto;
-  align-self: center;
+  width: 100%;
+  min-height: 66px;
+  align-self: stretch;
+  font-size: 14px;
 }
 .create-box {
   width: min(760px, calc(100vw - 24px));

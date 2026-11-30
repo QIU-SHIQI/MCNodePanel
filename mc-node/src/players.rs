@@ -15,9 +15,6 @@ use std::path::{Path, PathBuf};
 const MAX_STATS_BYTES: u64 = 4 * 1024 * 1024;
 /// 日志最多回看尾部 4 MB（约几万行），足够覆盖一次开服周期。
 const MAX_LOG_BYTES: u64 = 4 * 1024 * 1024;
-/// 最多展示 200 名玩家，避免长列表把手机拖慢。
-const MAX_PLAYERS: usize = 200;
-
 #[derive(Default, Clone)]
 struct Player {
     uuid: String,
@@ -247,7 +244,6 @@ pub fn snapshot(dir: &Path, running: bool) -> Json {
         }
     }
     players.sort_by(|a, b| b.play_secs.cmp(&a.play_secs));
-    players.truncate(MAX_PLAYERS);
 
     let (online_set, log_source) = online_from_log(dir);
     // 服务端已经停了就别把上次运行残留的在线名单继续显示成在线。

@@ -418,7 +418,7 @@
     }
     var base = '/api/instances/' + encodeURIComponent(id);
     try {
-      var data = await api('GET', base + '/console?since=' + watch.seq + '&limit=80');
+      var data = await api('GET', base + '/console?since=' + watch.seq + '&limit=800');
       (data.lines || []).forEach(function (row) {
         if (row.text) {
           watch.pre.textContent += (watch.pre.textContent === '连接中…' ? '' : '\n') + row.text;
@@ -427,10 +427,6 @@
           watch.seq = row.seq;
         }
       });
-      var lines = watch.pre.textContent.split('\n');
-      if (lines.length > 80) {
-        watch.pre.textContent = lines.slice(lines.length - 80).join('\n');
-      }
       watch.pre.scrollTop = watch.pre.scrollHeight;
       inlineCache[id] = { seq: watch.seq, text: watch.pre.textContent };
     } catch (error) {
@@ -811,7 +807,7 @@
       return;
     }
     try {
-      var data = await api('GET', cpBase() + '/console?since=' + cpState.seq + '&limit=80');
+      var data = await api('GET', cpBase() + '/console?since=' + cpState.seq + '&limit=800');
       if (!cpState.item) {
         return;
       }
@@ -824,10 +820,6 @@
           cpState.seq = row.seq;
         }
       });
-      var rows = Array.prototype.slice.call(out.children);
-      if (rows.length > 200) {
-        rows.slice(0, rows.length - 200).forEach(function (node) { node.remove(); });
-      }
       out.scrollTop = out.scrollHeight;
     } catch (error) {
       if ($('cp-log').textContent === '') {
