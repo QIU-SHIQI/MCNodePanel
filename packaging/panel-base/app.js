@@ -184,12 +184,6 @@
     stats.innerHTML = '';
     stats.appendChild(statCard('实例总数', state.status.total || 0));
     stats.appendChild(statCard('运行中', state.status.running || 0));
-    // 0.7.3：新建入口放到总览里，跟「运行中」并排，创建走独立弹窗。
-    var addButton = el('button', 'primary new-instance-btn', '+ 新建实例');
-    addButton.type = 'button';
-    addButton.onclick = openCreateModal;
-    stats.appendChild(addButton);
-
     var items = state.status.instances || [];
     var list = $('instances');
     list.innerHTML = '';
@@ -226,6 +220,9 @@
     phase.textContent = item.phase === 'running' ? '运行中' : '已停止';
     head.appendChild(phase);
 
+    head.style.cursor = 'pointer';
+    head.title = '点击进入服务器详情';
+    head.onclick = function () { openConsole(item); };
     card.appendChild(head);
 
     var meta = document.createElement('div');
@@ -4879,6 +4876,13 @@
     };
     $('copy-lan').onclick = copyLan;
     $('create-close').onclick = closeCreateModal;
+    $('new-server-btn').onclick = openCreateModal;
+    $('cp-rc-start').onclick = function () { cpAct('start'); };
+    $('cp-rc-stop').onclick = function () { cpAct('stop'); };
+    $('cp-rc-restart').onclick = function () { cpAct('restart'); };
+    $('cp-rc-log').onclick = function () {
+      if (cpState.item) { showLogs(cpState.item); }
+    };
     $('create').onclick = createInstance;
     // 0.2.8：切换引擎时重建版本下拉（Fabric 全量 / Rust 锁定 26.3）。
     $('new-engine').onchange = function () {

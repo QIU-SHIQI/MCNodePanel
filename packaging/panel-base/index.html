@@ -45,21 +45,8 @@
     <div class="cp-side-title">导航</div>
     <button type="button" class="cp-nav" data-cp="back">服务器列表</button>
     <div class="cp-side-sep"></div>
-    <div class="cp-side-title">常用</div>
-    <button type="button" class="cp-nav on" data-cp="console">控制台</button>
-    <button type="button" class="cp-nav" data-cp="metrics">资源监测</button>
-    <button type="button" class="cp-nav" data-cp="create">新建实例</button>
-    <button type="button" class="cp-nav" data-cp="files">文件管理</button>
-    <button type="button" class="cp-nav" data-cp="backups">备份管理</button>
-    <button type="button" class="cp-nav" data-cp="players">玩家管理</button>
     <div class="cp-side-sep"></div>
-    <div class="cp-side-title">配置</div>
-    <button type="button" class="cp-nav" data-cp="sync">配置同步</button>
-    <button type="button" class="cp-nav" data-cp="whitelist">白名单</button>
-    <button type="button" class="cp-nav" data-cp="mods">Mods</button>
     <button type="button" class="cp-nav" data-cp="tunnel">内网穿透</button>
-    <div class="cp-side-sep"></div>
-    <div class="cp-side-title">面板</div>
     <button type="button" class="cp-nav" data-cp="theme">切换主题</button>
     <button type="button" class="cp-nav" data-cp="refresh">刷新数据</button>
     <div class="cp-side-foot" id="cp-foot">MC Node 面板</div>
@@ -79,6 +66,14 @@
         <button id="cp-restart" class="ghost" type="button">重启</button>
         <button id="cp-stop" class="ghost" type="button">停止</button>
       </div>
+    </div>
+
+    <div class="cp-actions">
+      <span class="cp-actions-label">运行控制</span>
+      <button id="cp-rc-start" class="primary" type="button">启动</button>
+      <button id="cp-rc-stop" class="ghost" type="button">停止</button>
+      <button id="cp-rc-restart" class="ghost" type="button">重启</button>
+      <button id="cp-rc-log" class="ghost" type="button">日志</button>
     </div>
 
     <div class="cp-metrics">
@@ -254,8 +249,9 @@
 
   <section>
     <div class="section-head">
-      <h2>实例列表</h2>
+      <h2>服务器列表</h2>
       <span id="instances-count" class="muted"></span>
+      <button id="new-server-btn" class="primary" type="button">+ 新建服务器</button>
     </div>
     <div id="instances" class="instances"></div>
   </section>

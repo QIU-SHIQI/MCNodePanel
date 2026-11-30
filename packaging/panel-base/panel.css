@@ -2799,3 +2799,23 @@ body > .console-page {
     display: inline-block;
   }
 }
+
+/* 0.8.0：服务器列表 → 详情页（运行控制组） */
+#new-server-btn {
+  margin-left: auto;
+}
+.cp-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cp-actions-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-right: 4px;
+}
+.instance-head:hover .instance-name {
+  color: var(--brand);
+}
