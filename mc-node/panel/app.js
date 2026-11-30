@@ -4888,7 +4888,6 @@
   /* ---------------- 启动 ---------------- */
 
   function bind() {
-    $('theme-toggle').onclick = cycleTheme;
 
     $('console-close').onclick = closeConsole;
     setupGlobalSidebar();
@@ -4905,13 +4904,7 @@
       }
     };
 
-    $('refresh').onclick = function () {
-      loadStatus();
-      loadNet();
-    };
-    $('copy-lan').onclick = copyLan;
     $('create-close').onclick = closeCreateModal;
-    $('new-server-btn').onclick = openCreateModal;
     $('cp-rc-start').onclick = function () { cpAct('start'); };
     $('cp-rc-stop').onclick = function () { cpAct('stop'); };
     $('cp-rc-restart').onclick = function () { cpAct('restart'); };
@@ -4999,7 +4992,6 @@
     };
     $('mods-refresh').onclick = loadMods;
     // 0.5.6：内网穿透
-    $('open-tunnel').onclick = openTunnel;
     $('tunnel-close').onclick = closeTunnel;
     $('tunnel-save').onclick = saveTunnel;
     $('tunnel-start').onclick = startTunnel;
