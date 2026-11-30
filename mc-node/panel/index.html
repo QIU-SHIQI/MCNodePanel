@@ -148,12 +148,14 @@
     </div>
   </section>
 
-  <section class="card">
-    <div class="card-head">
-      <h2>新建实例</h2>
-      <button id="toggle-create" class="ghost" type="button">展开 / 收起</button>
-    </div>
-    <div id="create-body" class="form hidden">
+  <!-- 0.7.3：新建实例改成独立弹窗 -->
+  <div id="create-modal" class="modal hidden">
+    <div class="modal-box create-box">
+      <div class="create-head">
+        <h2>新建实例</h2>
+        <button id="create-close" class="ghost" type="button">关闭</button>
+      </div>
+      <div id="create-body" class="form">
       <fieldset class="form-group">
         <legend>基础信息</legend>
         <label>实例名称<input id="new-name" type="text" value="我的世界" maxlength="32"></label>
@@ -239,8 +241,9 @@
       <div class="row form-submit">
         <button id="create" class="primary" type="button">创建实例</button>
       </div>
+      </div>
     </div>
-  </section>
+  </div>
 
   <section>
     <div class="section-head">

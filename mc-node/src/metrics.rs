@@ -153,6 +153,11 @@ struct CpuSample {
     procs: BTreeMap<u32, u64>,
     /// 所有可见进程的 jiffies 合计，用于 /proc/stat 被 ROM 拦时的兜底估算。
     all_procs: BTreeMap<u32, u64>,
+    /// Java 层镜像的 Android 系统 CPU 累计时间（纳秒）与 App 自身 CPU 时间（毫秒）。
+    amt_ns: Option<u64>,
+    app_ms: Option<u64>,
+    /// /proc/pressure/cpu 的 some avg10（CPU 压力百分比），不是占用率。
+    pressure: Option<f64>,
 }
 
 static CPU_PREV: Mutex<Option<CpuSample>> = Mutex::new(None);
@@ -190,6 +195,22 @@ fn read_cpu_pair(root: &Path) -> Result<(u64, u64, Vec<(u64, u64)>), String> {
         return Err(text.trim().to_owned());
     }
     parse_cpu_stat(&text).ok_or_else(|| "内容格式无法识别".to_owned())
+}
+
+fn mirror_u64(root: &Path, name: &str) -> Option<u64> {
+    let text = std::fs::read_to_string(root.join(name)).ok()?;
+    if text.starts_with("ERROR:") {
+        return None;
+    }
+    text.trim().parse().ok()
+}
+
+fn mirror_f64(root: &Path, name: &str) -> Option<f64> {
+    let text = std::fs::read_to_string(root.join(name)).ok()?;
+    if text.starts_with("ERROR:") {
+        return None;
+    }
+    text.trim().parse().ok()
 }
 
 fn read_loadavg_text(root: &Path) -> String {
@@ -409,6 +430,9 @@ pub fn snapshot(root: &Path) -> Json {
                 cores: cores_now.clone(),
                 procs: procs_now.clone(),
                 all_procs: all_procs_now.clone(),
+                amt_ns: mirror_u64(root, "cpu-amt.txt"),
+                app_ms: mirror_u64(root, "cpu-app.txt"),
+                pressure: mirror_f64(root, "cpu-pressure.txt"),
             });
             cpu_total = total;
             cpu_idle = idle;
@@ -503,6 +527,53 @@ pub fn snapshot(root: &Path) -> Json {
             cpu_note.push_str("；正在采集进程样本，下一次刷新即可出数");
         }
     }
+    // 0.7.3：系统级 /proc 全被 ROM 拦住时，继续试三个不依赖 /proc/stat 的来源。
+    if cpu_source == "none" || cpu_source == "procs" {
+        let more_cores = mirror_u64(root, "cpu-cores.txt").unwrap_or(cores as u64) as usize;
+        let amt_now = mirror_u64(root, "cpu-amt.txt");
+        let app_now = mirror_u64(root, "cpu-app.txt");
+        let pressure = mirror_f64(root, "cpu-pressure.txt");
+        if let Some(prev) = previous.as_ref() {
+            let delta_ms = sample_at.saturating_sub(prev.at_ms);
+            if delta_ms >= 150 {
+                // Android 系统接口给的是系统累计 CPU 时间（纳秒），差分除以总核容量。
+                if let (Some(now), Some(before)) = (amt_now, prev.amt_ns) {
+                    if now > before {
+                        let capacity = more_cores as u128 * 1_000_000u128 * delta_ms as u128;
+                        if capacity > 0 {
+                            cpu_percent = ((now - before) as f64 / capacity as f64 * 1000.0).round() / 10.0;
+                            cpu_percent = cpu_percent.clamp(0.0, 100.0);
+                            cpu_source = "system";
+                            cpu_ready = true;
+                            cpu_note = "通过 Android 系统接口取 CPU 时间估算".to_owned();
+                        }
+                    }
+                }
+                if cpu_source == "none" || cpu_source == "procs" {
+                    // App 自身进程 CPU（单核口径），至少有个数可看。
+                    if let (Some(now), Some(before)) = (app_now, prev.app_ms) {
+                        if now > before {
+                            cpu_percent = ((now - before) as f64 / delta_ms as f64 * 1000.0).round() / 10.0;
+                            cpu_source = "app";
+                            cpu_ready = true;
+                            cpu_note = "系统 CPU 被 ROM 限制，显示 App 进程 CPU（单核）".to_owned();
+                        }
+                    }
+                }
+            }
+        }
+        if cpu_source == "none" || cpu_source == "procs" {
+            if let Some(value) = pressure {
+                cpu_percent = value.clamp(0.0, 100.0);
+                cpu_source = "pressure";
+                cpu_ready = true;
+                cpu_note = "CPU 压力 some avg10（非占用率）".to_owned();
+            }
+        }
+        if cpu_source == "none" {
+            cpu_note = "该 ROM 禁止 App 读取 CPU 数据（/proc 与系统接口均不可用）".to_owned();
+        }
+    }
     if let Ok(mut guard) = CPU_PREV.lock() {
         *guard = Some(CpuSample {
             at_ms: sample_at,
@@ -511,6 +582,9 @@ pub fn snapshot(root: &Path) -> Json {
             cores: cores_now.clone(),
             procs: procs_now.clone(),
             all_procs: all_procs_now.clone(),
+            amt_ns: mirror_u64(root, "cpu-amt.txt"),
+            app_ms: mirror_u64(root, "cpu-app.txt"),
+            pressure: mirror_f64(root, "cpu-pressure.txt"),
         });
     }
 

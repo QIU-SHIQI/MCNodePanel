@@ -184,6 +184,11 @@
     stats.innerHTML = '';
     stats.appendChild(statCard('实例总数', state.status.total || 0));
     stats.appendChild(statCard('运行中', state.status.running || 0));
+    // 0.7.3：新建入口放到总览里，跟「运行中」并排，创建走独立弹窗。
+    var addButton = el('button', 'primary new-instance-btn', '+ 新建实例');
+    addButton.type = 'button';
+    addButton.onclick = openCreateModal;
+    stats.appendChild(addButton);
 
     var items = state.status.instances || [];
     var list = $('instances');
@@ -525,8 +530,11 @@
     var cpuSource = cpu.source || 'stat';
     var cpuLabel = 'CPU 占用' + (cores > 0 ? '（' + cores + ' 核' : '（');
     // /proc/stat 被 ROM 拦掉时后端会给负载估算值，标签必须写清楚来源
-    cpuLabel += cpuSource === 'loadavg' ? ' · 负载估算）'
-      : (cpuSource === 'procs' ? ' · 进程合计估算）' : '）');
+    var sourceLabels = {
+      loadavg: '负载估算', procs: '进程合计估算', system: '系统接口',
+      app: 'App 进程', pressure: 'CPU 压力'
+    };
+    cpuLabel += sourceLabels[cpuSource] ? (' · ' + sourceLabels[cpuSource] + '）') : '）';
     $('metrics-cpu-label').textContent = cpuLabel;
     var cpuNote = cpu.note ? (' · ' + cpu.note) : '';
     if (cpuSource === 'none') {
@@ -541,7 +549,7 @@
       var cpuPercent = Number(cpu.percent) || 0;
       cpuBar.style.width = Math.max(0, Math.min(100, cpuPercent)) + '%';
       cpuBar.classList.toggle('hot', cpuPercent >= 85);
-      $('metrics-cpu-text').textContent = (cpuSource === 'loadavg' || cpuSource === 'procs' ? '≈' : '') + cpuPercent + '%（节点 '
+      $('metrics-cpu-text').textContent = (cpuSource === 'stat' ? '' : '≈') + cpuPercent + '%（节点 '
         + (Number(cpu.node_percent) || 0).toFixed(1) + '% · 服务端 '
         + (Number(cpu.java_percent) || 0).toFixed(1) + '%）' + cpuNote;
     }
@@ -707,7 +715,7 @@
 
   /* ---------------- 0.7.1：控制台页（侧边导航排版） ---------------- */
 
-  var cpState = { item: null, seq: 0, timer: null, tick: 0 };
+  var cpState = { item: null, seq: 0, timer: null, tick: 0, openedAt: 0 };
 
   function closeConsole() {
     if (cpState.timer) {
@@ -724,6 +732,7 @@
     cpState.item = item;
     cpState.seq = 0;
     cpState.tick = 0;
+    cpState.openedAt = Date.now();
     document.body.classList.add('cp-open');
     $('console-page').classList.remove('hidden');
     $('cp-name').textContent = item.name || item.id;
@@ -737,9 +746,16 @@
       address = '';
     }
     var host = address ? address.replace(/^https?:\/\//, '').split('/')[0] : '-';
-    $('cp-sub').textContent = '游戏地址 ' + host + ':' + (item.game_port || '-')
-      + ' · 服务器 ID ' + item.id + ' · 引擎 ' + engineLabel(item)
-      + (item.game_version ? ' · 版本 ' + item.game_version : '');
+    var updateSub = function () {
+      var seconds = Math.floor((Date.now() - cpState.openedAt) / 1000);
+      var hours = Math.floor(seconds / 3600);
+      var minutes = Math.floor((seconds % 3600) / 60);
+      $('cp-sub').textContent = '游戏地址 ' + host + ':' + (item.game_port || '-')
+        + ' · 服务器 ID ' + item.id + ' · 运行时间 ' + hours + 'h ' + minutes + 'm'
+        + ' · ' + engineLabel(item) + (item.game_version ? ' ' + item.game_version : '');
+    };
+    updateSub();
+    cpState.updateSub = updateSub;
     $('cp-version').textContent = (item.game_version || '-')
       + (item.loader_version ? ' · Loader ' + item.loader_version : '');
     $('cp-log').textContent = '';
@@ -757,6 +773,9 @@
         cpMetrics();
         cpOnline();
       }
+      if (cpState.tick % 25 === 0 && cpState.updateSub) {
+        cpState.updateSub();
+      }
     }, 1200);
   }
 
@@ -772,11 +791,16 @@
     time.className = 'cp-ts';
     time.textContent = match ? (match[1] + ' ') : '';
     line.appendChild(time);
-    var body = document.createElement('span');
     var lower = text.toLowerCase();
-    body.className = lower.indexOf('error') >= 0 || lower.indexOf('exception') >= 0
-      ? 'cp-lv-error'
-      : (lower.indexOf('warn') >= 0 ? 'cp-lv-warn' : 'cp-lv-info');
+    var level = lower.indexOf('error') >= 0 || lower.indexOf('exception') >= 0
+      ? 'error'
+      : (lower.indexOf('warn') >= 0 ? 'warn' : 'info');
+    var tag = document.createElement('span');
+    tag.className = 'cp-level cp-lv-' + level;
+    tag.textContent = level === 'error' ? '[错 误] ' : (level === 'warn' ? '[警 告] ' : '[日 志] ');
+    line.appendChild(tag);
+    var body = document.createElement('span');
+    body.className = 'cp-lv-' + level;
     body.textContent = match ? text.slice(match[1].length).trimStart() : text;
     line.appendChild(body);
     return line;
@@ -828,7 +852,7 @@
   }
 
   function cpuSourceLabel(cpu) {
-    return (cpu.source === 'loadavg' || cpu.source === 'procs') ? '≈' : '';
+    return cpu.source === 'stat' ? '' : '≈';
   }
 
   async function cpOnline() {
@@ -1659,6 +1683,19 @@
     });
   }
 
+  /* ---------------- 0.7.3：新建实例独立弹窗 ---------------- */
+
+  function openCreateModal() {
+    show($('create-modal'));
+    if (!$('new-port').value.trim()) {
+      randomNewPort();
+    }
+  }
+
+  function closeCreateModal() {
+    hide($('create-modal'));
+  }
+
   // 0.3.3：手机不下载、不安装服务端文件，创建实例后直接打开文件管理让玩家放文件。
 
   async function createInstance() {
@@ -1719,6 +1756,7 @@
       $('new-port').value = '';
       $('new-port-hint').textContent = '留空则自动随机分配未占用端口';
       $('new-port-hint').className = 'port-hint';
+      closeCreateModal();
       await loadStatus();
       var instanceId = created && created.instance ? created.instance.id : '';
       if (engine === 'fabric' && instanceId) {
@@ -4783,18 +4821,7 @@
       loadNet();
     };
     $('copy-lan').onclick = copyLan;
-    $('toggle-create').onclick = function () {
-      var body = $('create-body');
-      if (body.classList.contains('hidden')) {
-        show(body);
-        // 展开时若端口为空，直接摇一个未占用端口，实现「默认随机」。
-        if (!$('new-port').value.trim()) {
-          randomNewPort();
-        }
-      } else {
-        hide(body);
-      }
-    };
+    $('create-close').onclick = closeCreateModal;
     $('create').onclick = createInstance;
     // 0.2.8：切换引擎时重建版本下拉（Fabric 全量 / Rust 锁定 26.3）。
     $('new-engine').onchange = function () {

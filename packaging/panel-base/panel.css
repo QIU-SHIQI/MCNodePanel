@@ -2646,3 +2646,67 @@ body.cp-open main {
   justify-content: flex-end;
   margin-top: 6px;
 }
+
+/* 0.7.3：总览旁的新建按钮 + 独立创建弹窗 */
+.new-instance-btn {
+  margin-left: auto;
+  align-self: center;
+}
+.create-box {
+  width: min(760px, calc(100vw - 24px));
+  max-height: 86vh;
+  overflow: auto;
+  padding: 16px 18px;
+}
+.create-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.create-head h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+/* 0.7.3：控制台页贴近参考图的毛玻璃卡片与配色 */
+.console-page {
+  background: linear-gradient(135deg, #dbeafe 0%, #ede9fe 40%, #fce7f3 70%, #fef3c7 100%);
+  background-attachment: fixed;
+}
+[data-theme="dark"] .console-page {
+  background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 45%, #3b0764 75%, #1e293b 100%);
+}
+.console-page .card,
+.console-page .cp-side {
+  background: rgba(255, 255, 255, 0.62);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  box-shadow: 0 8px 24px rgba(30, 41, 59, 0.10);
+}
+[data-theme="dark"] .console-page .card,
+[data-theme="dark"] .console-page .cp-side {
+  background: rgba(15, 23, 42, 0.62);
+  border-color: rgba(148, 163, 184, 0.22);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+#cp-start {
+  background: #22c55e;
+  color: #fff;
+}
+#cp-stop {
+  background: #ef4444;
+  color: #fff;
+  border-color: #ef4444;
+}
+#cp-restart {
+  background: #94a3b8;
+  color: #fff;
+  border-color: #94a3b8;
+}
+.cp-level {
+  font-weight: 600;
+  margin-right: 4px;
+}

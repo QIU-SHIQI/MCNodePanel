@@ -1385,6 +1385,79 @@ public class MainActivity extends Activity {
         }
         mirrorOne("/proc/stat", new File(nodeRoot, "cpu-stat.txt"));
         mirrorOne("/proc/loadavg", new File(nodeRoot, "cpu-loadavg.txt"));
+        mirrorCpuExtras(nodeRoot);
+    }
+
+    /** 0.7.3：/proc 被 ROM 拒读时，用不依赖 /proc/stat 的来源补 CPU 数据。 */
+    private void mirrorCpuExtras(File dir) {
+        writeMirrorText(new File(dir, "cpu-cores.txt"),
+                String.valueOf(Runtime.getRuntime().availableProcessors()));
+        writeMirrorText(new File(dir, "cpu-app.txt"),
+                String.valueOf(android.os.Process.getElapsedCpuTime()));
+        try {
+            writeMirrorText(new File(dir, "cpu-amt.txt"), String.valueOf(systemCpuNanos()));
+        } catch (Throwable error) {
+            writeMirrorText(new File(dir, "cpu-amt.txt"), "ERROR: " + error);
+        }
+        try {
+            String line = readFirstLine("/proc/pressure/cpu");
+            int at = line == null ? -1 : line.indexOf("avg10=");
+            if (at < 0) {
+                throw new java.io.IOException("no PSI avg10");
+            }
+            int end = line.indexOf(' ', at);
+            writeMirrorText(new File(dir, "cpu-pressure.txt"),
+                    line.substring(at + 6, end < 0 ? line.length() : end));
+        } catch (Throwable error) {
+            writeMirrorText(new File(dir, "cpu-pressure.txt"), "ERROR: " + error);
+        }
+    }
+
+    /** 试几条隐藏接口拿系统累计 CPU 时间（纳秒）；拿不到就抛给上层写 ERROR。 */
+    private long systemCpuNanos() throws Throwable {
+        Object am = null;
+        try {
+            am = Class.forName("android.app.ActivityManagerNative")
+                    .getMethod("getDefault").invoke(null);
+        } catch (Throwable ignored) {
+        }
+        if (am == null) {
+            try {
+                am = Class.forName("android.app.ActivityManager")
+                        .getMethod("getService").invoke(null);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (am == null) {
+            am = getSystemService(Context.ACTIVITY_SERVICE);
+        }
+        if (am == null) {
+            throw new NoSuchMethodError("ActivityManager unavailable");
+        }
+        Object value = am.getClass().getMethod("getProcessCpuTime").invoke(am);
+        if (value instanceof Number) {
+            return ((Number) value).longValue();
+        }
+        throw new NoSuchMethodError("getProcessCpuTime not available");
+    }
+
+    private String readFirstLine(String path) throws java.io.IOException {
+        java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader(path));
+        try {
+            return reader.readLine();
+        } finally {
+            reader.close();
+        }
+    }
+
+    private void writeMirrorText(File target, String text) {
+        File tmp = new File(target.getAbsolutePath() + ".tmp");
+        try (java.io.FileWriter out = new java.io.FileWriter(tmp, false)) {
+            out.write(text);
+        } catch (Throwable ignored) {
+            return;
+        }
+        tmp.renameTo(target);
     }
 
     private void mirrorOne(String source, File target) {
