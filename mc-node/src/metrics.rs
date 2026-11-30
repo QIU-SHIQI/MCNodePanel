@@ -113,7 +113,19 @@ fn proc_cmdline(pid: u32) -> String {
         .unwrap_or_default()
 }
 
-fn read_loadavg() -> String {
+fn read_loadavg(root: &Path) -> String {
+    read_loadavg_text(root)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[allow(dead_code)]
+fn read_loadavg_unused() -> String {
     std::fs::read_to_string("/proc/loadavg")
         .map(|text| {
             text.split_whitespace()
@@ -139,6 +151,8 @@ struct CpuSample {
     cores: Vec<(u64, u64)>,
     /// pid -> 累计 jiffies（utime + stime）
     procs: BTreeMap<u32, u64>,
+    /// 所有可见进程的 jiffies 合计，用于 /proc/stat 被 ROM 拦时的兜底估算。
+    all_procs: BTreeMap<u32, u64>,
 }
 
 static CPU_PREV: Mutex<Option<CpuSample>> = Mutex::new(None);
@@ -165,15 +179,23 @@ fn parse_cpu_fields(rest: &str) -> Option<(u64, u64)> {
     Some((total, idle))
 }
 
-/// 读 /proc/stat：返回 (全核 total, 全核 idle, [(每核 total, 每核 idle)])。
-fn read_cpu_stat() -> Option<(u64, u64, Vec<(u64, u64)>)> {
-    read_cpu_pair().ok()
+/// 读一次 CPU 计数；失败原因原样带出去，别只显示「读取失败」四个字。
+fn read_cpu_pair(root: &Path) -> Result<(u64, u64, Vec<(u64, u64)>), String> {
+    // 0.6.8：部分定制 ROM 直接拒绝 App 读 /proc/stat（EACCES）。
+    // App 的 Java 层会每秒把同一份内容镜像到节点目录，这里作为第二来源。
+    let text = std::fs::read_to_string("/proc/stat")
+        .or_else(|_| std::fs::read_to_string(root.join("cpu-stat.txt")))
+        .map_err(|e| e.to_string())?;
+    if text.starts_with("ERROR:") {
+        return Err(text.trim().to_owned());
+    }
+    parse_cpu_stat(&text).ok_or_else(|| "内容格式无法识别".to_owned())
 }
 
-/// 读一次 CPU 计数；失败原因原样带出去，别只显示「读取失败」四个字。
-fn read_cpu_pair() -> Result<(u64, u64, Vec<(u64, u64)>), String> {
-    let text = std::fs::read_to_string("/proc/stat").map_err(|e| e.to_string())?;
-    parse_cpu_stat(&text).ok_or_else(|| "内容格式无法识别".to_owned())
+fn read_loadavg_text(root: &Path) -> String {
+    std::fs::read_to_string("/proc/loadavg")
+        .or_else(|_| std::fs::read_to_string(root.join("cpu-loadavg.txt")))
+        .unwrap_or_default()
 }
 
 /// 从 /proc/stat 文本里解析，抽出来便于单测。
@@ -243,8 +265,8 @@ fn detected_cores() -> usize {
 }
 
 /// 1 分钟负载均值（读不到返回 None）。
-fn load_percent(cores: usize) -> Option<f64> {
-    let text = std::fs::read_to_string("/proc/loadavg").ok()?;
+fn load_percent(root: &Path, cores: usize) -> Option<f64> {
+    let text = read_loadavg_text(root);
     let first: f64 = text.split_whitespace().next()?.parse().ok()?;
     let cores = cores.max(1) as f64;
     Some(((first / cores) * 100.0).clamp(0.0, 100.0).round_then_one_decimal())
@@ -326,6 +348,7 @@ pub fn snapshot(root: &Path) -> Json {
     let node_rss = process_rss_bytes(self_pid).unwrap_or(0);
     let at = now_ms();
     let mut procs_now: BTreeMap<u32, u64> = BTreeMap::new();
+    let mut all_procs_now: BTreeMap<u32, u64> = BTreeMap::new();
     if let Some(jiffies) = process_cpu_jiffies(self_pid) {
         procs_now.insert(self_pid, jiffies);
     }
@@ -337,6 +360,9 @@ pub fn snapshot(root: &Path) -> Json {
             let Ok(pid) = name.parse::<u32>() else { continue };
             if pid == self_pid {
                 continue;
+            }
+            if let Some(jiffies) = process_cpu_jiffies(pid) {
+                all_procs_now.insert(pid, jiffies);
             }
             let cmdline = proc_cmdline(pid);
             let is_java_child = cmdline.contains("run-java");
@@ -358,7 +384,7 @@ pub fn snapshot(root: &Path) -> Json {
     //   1) 第一次请求还没有上一轮样本 → 原地补采一次（300ms），首屏就能出数；
     //   2) 部分 ROM 的 /proc/stat 计数器几秒内不动 → 不再卡在 ready=false，
     //      改用 loadavg 估算并标注来源，或明确显示 0% + 说明。
-    let ((mut cpu_total, mut cpu_idle, mut cores_now), stat_error) = match read_cpu_pair() {
+    let ((mut cpu_total, mut cpu_idle, mut cores_now), stat_error) = match read_cpu_pair(root) {
         Ok(value) => (value, None),
         Err(error) => ((0, 0, Vec::new()), Some(error)),
     };
@@ -375,13 +401,14 @@ pub fn snapshot(root: &Path) -> Json {
     {
         std::thread::sleep(std::time::Duration::from_millis(300));
         let at2 = now_ms();
-        if let Ok((total, idle, cores)) = read_cpu_pair() {
+        if let Ok((total, idle, cores)) = read_cpu_pair(root) {
             previous = Some(CpuSample {
                 at_ms: at,
                 total: cpu_total,
                 idle: cpu_idle,
                 cores: cores_now.clone(),
                 procs: procs_now.clone(),
+                all_procs: all_procs_now.clone(),
             });
             cpu_total = total;
             cpu_idle = idle;
@@ -404,7 +431,7 @@ pub fn snapshot(root: &Path) -> Json {
             let delta_idle = cpu_idle.saturating_sub(prev.idle).min(delta_total);
             if delta_total == 0 {
                 // 计数器几秒内没动：别再显示「测量中」，改用负载估算或明确 0%。
-                if let Some(percent) = load_percent(cores) {
+                if let Some(percent) = load_percent(root, cores) {
                     cpu_source = "loadavg";
                     cpu_percent = percent;
                     cpu_note = "/proc/stat 计数器未变化，按负载估算".to_owned();
@@ -438,7 +465,7 @@ pub fn snapshot(root: &Path) -> Json {
     }
     if cpu_total == 0 {
         // /proc/stat 完全读不到 → 用 1 分钟负载 / 核数估算，并标 source=loadavg。
-        if let Some(percent) = load_percent(cores) {
+        if let Some(percent) = load_percent(root, cores) {
             cpu_source = "loadavg";
             cpu_percent = percent;
             cpu_ready = true;
@@ -448,6 +475,34 @@ pub fn snapshot(root: &Path) -> Json {
             cpu_note = "无法读取 /proc/stat 与 /proc/loadavg".to_owned();
         }
     }
+    // 0.6.8：上面两个都拿不到时，按「可见进程 jiffies 之和 / 总核数容量」估算。
+    // 这不需要读聚合的 /proc/stat，只要 /proc/<pid>/stat 对 App 可见即可。
+    if cpu_source == "none" && all_procs_now.len() >= 2 {
+        if let Some(prev) = previous.as_ref() {
+            if !prev.all_procs.is_empty() {
+                let delta_ms = sample_at.saturating_sub(prev.at_ms);
+                if delta_ms >= 150 {
+                    let busy_now: u64 = all_procs_now.values().sum();
+                    let busy_prev: u64 = prev.all_procs.values().sum();
+                    let busy_delta = busy_now.saturating_sub(busy_prev);
+                    let capacity = cores as f64 * USER_HZ * (delta_ms as f64 / 1000.0);
+                    if capacity > 0.0 {
+                        cpu_percent = ((busy_delta as f64 / capacity) * 1000.0).round() / 10.0;
+                        cpu_percent = cpu_percent.clamp(0.0, 100.0);
+                        cpu_source = "procs";
+                        cpu_ready = true;
+                        cpu_note = format!(
+                            "按 {} 个可见进程合计估算（/proc/stat 被拦）",
+                            all_procs_now.len()
+                        );
+                    }
+                }
+            }
+        }
+        if cpu_source == "none" {
+            cpu_note.push_str("；正在采集进程样本，下一次刷新即可出数");
+        }
+    }
     if let Ok(mut guard) = CPU_PREV.lock() {
         *guard = Some(CpuSample {
             at_ms: sample_at,
@@ -455,6 +510,7 @@ pub fn snapshot(root: &Path) -> Json {
             idle: cpu_idle,
             cores: cores_now.clone(),
             procs: procs_now.clone(),
+            all_procs: all_procs_now.clone(),
         });
     }
 
@@ -519,7 +575,7 @@ pub fn snapshot(root: &Path) -> Json {
             "total" => swap_total,
             "free" => swap_free,
         },
-        "loadavg" => read_loadavg(),
+        "loadavg" => read_loadavg(root),
         "cpu" => crate::json! {
             // ready=false 表示这是第一次采样（还没有上一轮可做差），前端显示「测量中」。
             "ready" => cpu_ready,
@@ -530,6 +586,7 @@ pub fn snapshot(root: &Path) -> Json {
             "error" => stat_error.unwrap_or_default(),
             "note" => cpu_note.as_str(),
             "stat_total" => cpu_total,
+            "proc_visible" => all_procs_now.len() as u64,
             "node_percent" => node_cpu,
             "java_percent" => java_cpu,
             "per_core" => Json::Arr(per_core),

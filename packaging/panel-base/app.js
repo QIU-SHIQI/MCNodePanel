@@ -341,7 +341,8 @@
     var cpuSource = cpu.source || 'stat';
     var cpuLabel = 'CPU 占用' + (cores > 0 ? '（' + cores + ' 核' : '（');
     // /proc/stat 被 ROM 拦掉时后端会给负载估算值，标签必须写清楚来源
-    cpuLabel += cpuSource === 'loadavg' ? ' · 负载估算）' : '）';
+    cpuLabel += cpuSource === 'loadavg' ? ' · 负载估算）'
+      : (cpuSource === 'procs' ? ' · 进程合计估算）' : '）');
     $('metrics-cpu-label').textContent = cpuLabel;
     var cpuNote = cpu.note ? (' · ' + cpu.note) : '';
     if (cpuSource === 'none') {
@@ -356,7 +357,7 @@
       var cpuPercent = Number(cpu.percent) || 0;
       cpuBar.style.width = Math.max(0, Math.min(100, cpuPercent)) + '%';
       cpuBar.classList.toggle('hot', cpuPercent >= 85);
-      $('metrics-cpu-text').textContent = (cpuSource === 'loadavg' ? '≈' : '') + cpuPercent + '%（节点 '
+      $('metrics-cpu-text').textContent = (cpuSource === 'loadavg' || cpuSource === 'procs' ? '≈' : '') + cpuPercent + '%（节点 '
         + (Number(cpu.node_percent) || 0).toFixed(1) + '% · 服务端 '
         + (Number(cpu.java_percent) || 0).toFixed(1) + '%）' + cpuNote;
     }

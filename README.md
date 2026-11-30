@@ -23,13 +23,13 @@ APK 不含任何 Mojang 代码与资源，需要你自己合法准备 26.3 游�
 
 | 项目 | 值 |
 |---|---|
-| 文件 | `mc-node-0.6.7.apk` |
-| 版本 | 0.6.7（versionCode 39） |
-| 大小 | 512,392,103 字节（约 489 MiB，含内置 frpc） |
-| SHA-256 | `776457afc920e26f6342e04dcdb493ad872b16e3ef112b26a6bf3259a0e93492` |
+| 文件 | `mc-node-0.6.8.apk` |
+| 版本 | 0.6.8（versionCode 40） |
+| 大小 | 512,396,199 字节（约 489 MiB，含内置 frpc） |
+| SHA-256 | `a7c904bdd42bd8149931b7c06403ddf991803492cf75f6dada14400ef098cfa4` |
 | 最低系统 | Android 8.0（API 26），arm64-v8a |
 
-安装前请核对哈希：`sha256sum mc-node-0.6.7.apk`。这是自签名构建，与历史版本同签名，可直接覆盖升级。
+安装前请核对哈希：`sha256sum mc-node-0.6.8.apk`。这是自签名构建，与历史版本同签名，可直接覆盖升级。
 
 ### 版本命名规则
 
@@ -1480,6 +1480,32 @@ hardcore=true
 把那行文字发我，就能定位是 ROM 拦了 `/proc/stat`，还是别的环节。
 
 > 版本 `0.6.7` / `versionCode 39`；仍未上真机验证。
+
+## 六·二十九、0.6.8：CPU 被 ROM 拒读的三条兜底
+
+截图里的真因终于明确了：**`Permission denied (os error 13)`** —— 这台手机的 ROM
+把 App 进程读 `/proc/stat` 和 `/proc/loadavg` 都拒了（SELinux），
+不是差分算法的问题。0.6.7 的判断没错，但只解决「没样本」和「计数器不动」，
+解决不了「文件根本打不开」。
+
+这版加了三条兜底，按可用性自动选择：
+
+1. **Java 层镜像**：App 每 1 秒尝试读 `/proc/stat` 与 `/proc/loadavg`，
+   写入节点目录的 `cpu-stat.txt` / `cpu-loadavg.txt`；节点读不到 proc 时改读这两个文件。
+   如果 Java 也被拒，会把 `ERROR: …` 原文写进文件，面板能看到具体异常。
+2. **进程合计估算**：如果 `/proc/<pid>/stat` 对 App 可见（聚合的 `/proc/stat` 却不可见），
+   就把所有可见进程的 jiffies 之和做差分，除以「核数 × 100Hz × 间隔秒数」得到占用率，
+   标 `source=procs`、界面显示 `≈X% · 进程合计估算`。
+3. **保留负载估算**：`/proc/loadavg` 可用时仍按负载 ÷ 核数估算，标 `source=loadavg`。
+
+接口新增 `cpu.proc_visible`（可见进程数）与更详细的 `cpu.note`。
+三种来源都不是「实测聚合计数」，界面一律带 `≈`，不会把估算冒充实测。
+
+如果这版仍显示「读取失败」，说明这台 ROM 连 Java 层和 `/proc/<pid>/stat` 都拦了——
+那就是系统层面的限制，面板做不到系统级 CPU 占用，只能显示节点/服务端进程的 CPU
+（`node_percent` / `java_percent`，它们走 `/proc/<pid>/stat`）与 RAM、存储。
+
+> 版本 `0.6.8` / `versionCode 40`；仍未上真机验证。
 
 ## 九、许可证
 

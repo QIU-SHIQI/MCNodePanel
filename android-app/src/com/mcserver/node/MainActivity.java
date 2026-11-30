@@ -45,6 +45,8 @@ import java.util.Enumeration;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * MC Node 的 Android 壳。
@@ -62,6 +64,8 @@ public class MainActivity extends Activity {
     private TextView diagnostics;
     private ScrollView diagnosticsScroll;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    /** 0.6.8：部分 ROM 拦 Rust 进程读 /proc/stat，Java 层镜像一份供节点兜底。 */
+    private ScheduledExecutorService cpuMirrorExecutor;
     private final StringBuilder logBuffer = new StringBuilder();
     private java.lang.Process nodeProcess;
     private File logFile;
@@ -175,6 +179,7 @@ public class MainActivity extends Activity {
         startNodeService();
         ensureStoragePermission();
         executor.execute(this::bootstrap);
+        startCpuMirror();
     }
 
     private void bootstrap() {
@@ -1364,6 +1369,47 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 0.6.8：每 1 秒把 /proc/stat 与 /proc/loadavg 镜像到节点目录，失败原因也写进去。 */
+    private void startCpuMirror() {
+        if (cpuMirrorExecutor != null) {
+            return;
+        }
+        cpuMirrorExecutor = Executors.newSingleThreadScheduledExecutor();
+        cpuMirrorExecutor.scheduleWithFixedDelay(this::mirrorCpuFiles, 0, 1, TimeUnit.SECONDS);
+    }
+
+    private void mirrorCpuFiles() {
+        File nodeRoot = new File(new File(getFilesDir(), "mcnode"), "node");
+        if (!nodeRoot.isDirectory() && !nodeRoot.mkdirs()) {
+            return;
+        }
+        mirrorOne("/proc/stat", new File(nodeRoot, "cpu-stat.txt"));
+        mirrorOne("/proc/loadavg", new File(nodeRoot, "cpu-loadavg.txt"));
+    }
+
+    private void mirrorOne(String source, File target) {
+        File tmp = new File(target.getAbsolutePath() + ".tmp");
+        StringBuilder text = new StringBuilder();
+        try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader(source))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                text.append(line).append('\n');
+                if (text.length() > 262144) {
+                    break;
+                }
+            }
+        } catch (Throwable error) {
+            text.setLength(0);
+            text.append("ERROR: ").append(error);
+        }
+        try (java.io.FileWriter out = new java.io.FileWriter(tmp, false)) {
+            out.write(text.toString());
+        } catch (Throwable ignored) {
+            return;
+        }
+        tmp.renameTo(target);
+    }
+
     /** 0.6.1：面板 → App 的最小宿主能力（内网穿透设置页用）。 */
     private class HostBridge {
         @JavascriptInterface
@@ -1468,6 +1514,10 @@ public class MainActivity extends Activity {
             }
         }
         executor.shutdownNow();
+        if (cpuMirrorExecutor != null) {
+            cpuMirrorExecutor.shutdownNow();
+            cpuMirrorExecutor = null;
+        }
         super.onDestroy();
     }
 }
