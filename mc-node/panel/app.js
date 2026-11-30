@@ -372,6 +372,8 @@
 
     card.appendChild(box);
     inlineWatch.push({ id: item.id, seq: cached.seq, pre: pre, players: playersBox });
+    // 立刻拉一次，不依赖定时器第一次 tick；避免长时间停在「连接中…」。
+    pollInlineOne(item.id);
   }
 
   function focusInline(item, kind) {
@@ -419,9 +421,15 @@
     var base = '/api/instances/' + encodeURIComponent(id);
     try {
       var data = await api('GET', base + '/console?since=' + watch.seq + '&limit=800');
-      (data.lines || []).forEach(function (row) {
+      var lines = data.lines || [];
+      if (!lines.length && watch.pre.textContent.indexOf('连接中') >= 0) {
+        watch.pre.textContent = '（服务端暂无日志输出，等待中…）';
+      }
+      lines.forEach(function (row) {
         if (row.text) {
-          watch.pre.textContent += (watch.pre.textContent === '连接中…' ? '' : '\n') + row.text;
+          var base = watch.pre.textContent;
+          watch.pre.textContent = (base.indexOf('连接中') >= 0 || base.indexOf('暂无日志') >= 0
+            ? '' : base + '\n') + row.text;
         }
         if (row.seq) {
           watch.seq = row.seq;
@@ -430,9 +438,7 @@
       watch.pre.scrollTop = watch.pre.scrollHeight;
       inlineCache[id] = { seq: watch.seq, text: watch.pre.textContent };
     } catch (error) {
-      if (watch.pre.textContent === '连接中…') {
-        watch.pre.textContent = '读取失败：' + error.message;
-      }
+      watch.pre.textContent = '读取失败：' + error.message;
     }
     try {
       var players = await api('GET', base + '/players');

@@ -2364,6 +2364,7 @@ button:disabled {
 }
 .inline-console {
   margin: 0;
+  max-height: 220px;
   overflow: auto;
   white-space: pre-wrap;
   word-break: break-all;
@@ -2558,6 +2559,7 @@ body.cp-open main {
 .cp-log {
   flex: 1;
   min-height: 320px;
+  max-height: 58vh;
   overflow: auto;
   margin: 0;
   padding: 10px 12px;
@@ -2706,4 +2708,10 @@ body.cp-open main {
 .cp-level {
   font-weight: 600;
   margin-right: 4px;
+}
+
+@media (max-width: 720px) {
+  .cp-log {
+    max-height: 48vh;
+  }
 }

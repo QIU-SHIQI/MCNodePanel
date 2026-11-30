@@ -409,11 +409,18 @@ pub fn snapshot(root: &Path) -> Json {
         Ok(value) => (value, None),
         Err(error) => ((0, 0, Vec::new()), Some(error)),
     };
-    let cores = if cores_now.is_empty() {
-        detected_cores()
-    } else {
-        cores_now.len()
-    };
+    // 核数以 Java 层从手机 Runtime.availableProcessors() 拿到的为准，
+    // /proc/stat 被 ROM 拦时它是最可靠的来源；没有镜像再退回 proc / 并行度。
+    let mirror_cores = mirror_u64(root, "cpu-cores.txt")
+        .filter(|value| *value > 0)
+        .map(|value| value as usize);
+    let cores = mirror_cores.unwrap_or_else(|| {
+        if cores_now.is_empty() {
+            detected_cores()
+        } else {
+            cores_now.len()
+        }
+    });
     let mut previous = CPU_PREV.lock().ok().and_then(|guard| guard.clone());
     let mut sample_at = at;
     // 首次采样或距上次超过 60 秒：原地补采一次，避免首屏永远「测量中」。
@@ -529,7 +536,7 @@ pub fn snapshot(root: &Path) -> Json {
     }
     // 0.7.3：系统级 /proc 全被 ROM 拦住时，继续试三个不依赖 /proc/stat 的来源。
     if cpu_source == "none" || cpu_source == "procs" {
-        let more_cores = mirror_u64(root, "cpu-cores.txt").unwrap_or(cores as u64) as usize;
+        let more_cores = cores;
         let amt_now = mirror_u64(root, "cpu-amt.txt");
         let app_now = mirror_u64(root, "cpu-app.txt");
         let pressure = mirror_f64(root, "cpu-pressure.txt");
