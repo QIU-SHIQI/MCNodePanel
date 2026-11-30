@@ -2852,3 +2852,30 @@ body > .console-page {
 body.tunnel-open main {
   display: none;
 }
+
+/* 0.8.3：修复手机上侧边导航被通用 .cp-side 横排规则带歪的问题 */
+@media (max-width: 900px) {
+  .app-side.cp-side {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    width: min(78vw, 260px);
+    max-width: none;
+    height: 100vh;
+    top: 0;
+    bottom: auto;
+    padding: 10px 8px;
+    gap: 2px;
+  }
+  .app-side.cp-side .cp-nav {
+    display: block;
+    width: 100%;
+    flex: 0 0 auto;
+    text-align: left;
+  }
+  .app-side.cp-side .cp-side-title,
+  .app-side.cp-side .cp-side-sep {
+    display: block;
+  }
+}
