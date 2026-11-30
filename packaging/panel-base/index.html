@@ -43,6 +43,7 @@
     <button type="button" class="cp-nav" data-cp="create">+ 新建服务器</button>
     <div class="cp-side-sep"></div>
     <div class="cp-side-sep"></div>
+    <button type="button" class="cp-nav" data-cp="moddownload">模组下载</button>
     <button type="button" class="cp-nav" data-cp="tunnel">内网穿透</button>
     <button type="button" class="cp-nav" data-cp="theme">切换主题</button>
     <button type="button" class="cp-nav" data-cp="refresh">刷新数据</button>
@@ -331,53 +332,112 @@
   </div>
 </div>
 
-<!-- 0.5.1 重排：Android 兼容修复（隔离 / 还原问题 Mod、原生库补丁） -->
-<div id="compat-modal" class="modal hidden">
+<!-- 0.8.7：模组下载 -->
+<div id="moddownload" class="drawer hidden">
+  <div class="drawer-head">
+    <div class="drawer-title">
+      <strong id="md-title">模组下载</strong>
+      <span id="md-crumb" class="crumb">Modrinth</span>
+    </div>
+    <div class="drawer-actions">
+      <button id="md-close" class="ghost" type="button">关闭</button>
+    </div>
+  </div>
+  <div class="drawer-body">
+    <div id="md-note" class="white-note"></div>
+    <div class="md-tabs">
+      <button id="md-source-modrinth" class="primary" type="button">Modrinth</button>
+      <button id="md-source-curseforge" class="ghost" type="button" disabled title="CurseForge 需要个人 API Key">CurseForge（需 API Key）</button>
+    </div>
+    <div class="md-search">
+      <input id="md-query" class="form-wide" type="search" placeholder="搜索模组（尽量使用英文）" autocomplete="off">
+      <select id="md-loader" class="form-wide">
+        <option value="fabric">Fabric</option>
+        <option value="forge">Forge</option>
+        <option value="neoforge">NeoForge</option>
+      </select>
+      <input id="md-version" class="form-wide" type="text" placeholder="游戏版本，如 1.21.1（留空不限）" autocomplete="off">
+      <button id="md-search-btn" class="primary" type="button">搜索</button>
+    </div>
+    <div class="md-hot">
+      <span class="muted">热门推荐：</span>
+      <button class="ghost md-hot-btn" type="button" data-query="spark">spark</button>
+      <button class="ghost md-hot-btn" type="button" data-query="servercore">servercore</button>
+      <button class="ghost md-hot-btn" type="button" data-query="Immersive Optimization">Immersive Optimization</button>
+    </div>
+    <div id="md-results" class="mod-list"></div>
+  </div>
+</div>
+
+<div id="dl-modal" class="modal hidden">
   <div class="modal-box wide">
     <div class="modal-head">
       <div class="modal-head-text">
-        <h3 id="compat-title">Android 兼容修复</h3>
-        <p class="modal-sub">原生库兼容与问题 Mod 隔离</p>
+        <h3 id="dl-title">安装模组</h3>
+        <p class="modal-sub">选择版本与下载位置</p>
       </div>
-      <span class="modal-badge">实例工具</span>
+      <span class="modal-badge">模组下载</span>
     </div>
     <div class="modal-body">
-      <p class="modal-message">服务器若反复自动重启，多半是某个 Mod 的原生库在 Android 上加载失败后主动停服。</p>
-      <h4 class="sync-subtitle">处理日志</h4>
-      <pre id="compat-log" class="setup-log"></pre>
+      <label class="form-label" for="dl-version">模组版本</label>
+      <select id="dl-version" class="form-wide"></select>
+      <label class="form-label" for="dl-instance">目标实例</label>
+      <select id="dl-instance" class="form-wide"></select>
+      <label class="form-label" for="dl-path">下载位置（相对实例目录）</label>
+      <div class="dl-path-row">
+        <input id="dl-path" class="form-wide" type="text" value="mods" autocomplete="off">
+        <button id="dl-browse" class="ghost" type="button">浏览目录</button>
+      </div>
+      <div id="dl-browse-box" class="dl-browse hidden">
+        <div id="dl-breadcrumb" class="crumb">mods/</div>
+        <div id="dl-browse-list" class="file-list"></div>
+      </div>
+      <pre id="dl-preview" class="setup-log"></pre>
     </div>
-    <div class="modal-actions compat-actions">
-      <button id="compat-close" class="ghost" type="button">关闭</button>
-      <button id="compat-isolate" class="ghost" type="button">隔离问题 Mod</button>
-      <button id="compat-restore" class="ghost" type="button">还原全部</button>
-      <button id="compat-patch" class="ghost" type="button">原生库补丁</button>
-      <button id="compat-auto" class="primary" type="button" data-enabled="false">自动隔离：开</button>
+    <div class="modal-actions">
+      <button id="dl-cancel" class="ghost" type="button">取消</button>
+      <button id="dl-confirm" class="primary" type="button">下载安装</button>
     </div>
   </div>
 </div>
 
-<!-- 0.5.1：面板数据 ↔ 配置文件绑定同步 -->
-<div id="sync-modal" class="modal hidden">
-  <div class="modal-box wide">
+<!-- 0.8.7：快捷指令 / 快捷入口 -->
+<div id="shortcuts" class="drawer hidden">
+  <div class="drawer-head">
+    <div class="drawer-title">
+      <strong id="shortcuts-title">快捷指令</strong>
+      <span id="shortcuts-crumb" class="crumb">未加载</span>
+    </div>
+    <div class="drawer-actions">
+      <button id="shortcuts-close" class="ghost" type="button">关闭</button>
+    </div>
+  </div>
+  <div class="drawer-body">
+    <div id="shortcuts-note" class="white-note"></div>
+    <div id="shortcuts-list" class="shortcuts-list"></div>
+  </div>
+</div>
+
+<div id="cmd-modal" class="modal hidden">
+  <div class="modal-box">
     <div class="modal-head">
       <div class="modal-head-text">
-        <h3 id="sync-title">配置同步</h3>
-        <p class="modal-sub">面板数据与实例配置文件的绑定状态</p>
+        <h3 id="cmd-title">快捷指令</h3>
+        <p class="modal-sub">发送到实例控制台</p>
       </div>
-      <span id="sync-badge" class="modal-badge">检查中</span>
+      <span class="modal-badge">控制台</span>
     </div>
     <div class="modal-body">
-      <p id="sync-summary" class="modal-message">正在读取绑定状态…</p>
-      <h4 class="sync-subtitle">面板数据 ↔ 磁盘配置</h4>
-      <div id="sync-bindings" class="sync-bindings"></div>
-      <h4 class="sync-subtitle">绑定文件</h4>
-      <div id="sync-files" class="sync-files"></div>
+      <p id="cmd-note" class="modal-message"></p>
+      <label id="cmd-choice-label" class="form-label" for="cmd-choice">选择</label>
+      <select id="cmd-choice" class="form-wide"></select>
+      <label id="cmd-player-label" class="form-label" for="cmd-player">玩家 ID</label>
+      <input id="cmd-player" class="form-wide" type="text" placeholder="输入玩家 ID" autocomplete="off">
+      <pre id="cmd-preview" class="setup-log"></pre>
     </div>
-    <div class="modal-actions sync-actions">
-      <button id="sync-close" class="ghost" type="button">关闭</button>
-      <button id="sync-refresh" class="ghost" type="button">重新检查</button>
-      <button id="sync-from-disk" class="primary" type="button">从磁盘刷新面板</button>
-      <button id="sync-to-disk" class="ghost" type="button">把面板写回磁盘</button>
+    <div class="modal-actions">
+      <button id="cmd-cancel" class="ghost" type="button">取消</button>
+      <button id="cmd-send" class="primary" type="button">发送命令</button>
     </div>
   </div>
 </div>

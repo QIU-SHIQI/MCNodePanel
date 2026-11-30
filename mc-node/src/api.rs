@@ -283,6 +283,31 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
             }
         }
 
+        // 0.8.7：模组下载（Modrinth 搜索 / 版本 / 安装到选定目录）。
+        ["api", "mod-download", "search"] if request.method == "GET" => {
+            return crate::mod_download::search(request);
+        }
+
+        ["api", "mod-download", "versions"] if request.method == "GET" => {
+            return crate::mod_download::versions(request);
+        }
+
+        ["api", "mod-download", "targets"] if request.method == "GET" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            return crate::mod_download::targets(&state);
+        }
+
+        ["api", "mod-download", "install"] if request.method == "POST" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            return crate::mod_download::install(&state, request);
+        }
+
         // 0.5.3：创建实例时可选的存放位置清单。
         ["api", "storage-roots"] if request.method == "GET" => {
             let state = match lock_state(shared) {

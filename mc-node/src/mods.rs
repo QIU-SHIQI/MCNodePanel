@@ -28,28 +28,33 @@ fn is_mod_file(name: &str) -> bool {
     name.to_lowercase().ends_with(EXT)
 }
 
-/// mod id：文件名去掉 .hmod。
+/// mod id：文件名去掉最后一个扩展名（.hmod 即 Horizon 的 mod id）。
 fn id_of(file: &str) -> String {
-    let lower = file.to_lowercase();
-    match lower.strip_suffix(EXT) {
-        Some(stem) => file[..stem.len()].to_owned(),
-        None => file.to_owned(),
+    match file.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem.to_owned(),
+        _ => file.to_owned(),
     }
 }
 
-/// 校验上传文件名，只允许一层文件名，避免跳出 mods 目录。
+/// 校验操作目标文件名，只允许一层文件名，避免跳出 mods 目录。
 fn safe_file_name(name: &str) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("缺少 mod 文件名".into());
-    }
-    if !is_mod_file(name) {
-        return Err("只接受 .hmod 文件（Horizon 服务端 mod）".into());
+        return Err("缺少文件名".into());
     }
     if name.contains('/') || name.contains('\\') || name.contains("..") {
         return Err("文件名不能包含路径分隔符".into());
     }
     Ok(name.to_owned())
+}
+
+/// 上传仍只接受 Horizon 的 .hmod 包。
+fn safe_upload_name(name: &str) -> Result<String, String> {
+    let name = safe_file_name(name)?;
+    if !is_mod_file(&name) {
+        return Err("只接受 .hmod 文件（Horizon 服务端 mod）".into());
+    }
+    Ok(name)
 }
 
 /// 读 horizon-mods.txt 里的开关表：id -> enabled。
@@ -118,9 +123,6 @@ pub fn list(instance: &Path) -> Json {
             let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
                 continue;
             };
-            if !is_mod_file(name) {
-                continue;
-            }
             let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
             files.push((name.to_owned(), size));
         }
@@ -131,6 +133,7 @@ pub fn list(instance: &Path) -> Json {
                 "file" => file.as_str(),
                 "id" => id.as_str(),
                 "size" => size as f64,
+                "is_mod" => is_mod_file(&file),
                 "enabled" => enabled_of(&rows, &id)
             });
         }
@@ -147,7 +150,7 @@ pub fn list(instance: &Path) -> Json {
 
 /// 安装（或覆盖）一个 .hmod，并在开关表里默认启用。
 pub fn install(instance: &Path, name: &str, bytes: &[u8], enabled: bool) -> Result<Json, String> {
-    let file = safe_file_name(name)?;
+    let file = safe_upload_name(name)?;
     if bytes.is_empty() {
         return Err("上传内容为空".into());
     }

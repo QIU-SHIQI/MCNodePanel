@@ -265,15 +265,14 @@
       ['文件', 'primary', function () { openFiles(item); }],
       ['设置', 'primary', function () { openSettings(item); }],
       ['备份', 'primary', function () { openBackups(item); }],
-      ['配置同步', 'ghost', function () { openSync(item); }],
       ['白名单', 'ghost', function () { openWhitelist(item); }],
-      ['Mods', 'ghost', function () { openMods(item); }]
+      ['Mods', 'ghost', function () { openMods(item); }],
+      ['快捷指令', 'ghost', function () { openShortcuts(item); }]
     ];
     if (item.engine === 'fabric') {
       manage.splice(1, 0,
         ['在线搭建', 'primary', function () { openSetup(item); }],
-        ['启动文件', 'ghost', function () { openLaunch(item); }],
-        ['兼容修复', 'ghost', function () { openCompat(item); }]);
+        ['启动文件', 'ghost', function () { openLaunch(item); }]);
     }
     actionGroup('管理与文件', manage);
     actionGroup('危险操作', [
@@ -721,6 +720,476 @@
     return '/api/instances/' + encodeURIComponent(consoleView.id) + '/console';
   }
 
+  /* ---------------- 0.8.7：模组下载 ---------------- */
+  // Modrinth 搜索 + 版本选择；下载前必须明确选择实例与实例内的目标目录。
+
+  var mdState = { project: '', title: '' };
+  var dlState = { browsePath: '', target: null };
+
+  function openModDownload() {
+    $('md-crumb').textContent = 'Modrinth · 下载前选择位置';
+    fillNote($('md-note'), '从 Modrinth 搜索服务端模组。CurseForge 需要个人 API Key，面板不内置；'
+      + '下载时可以选目标实例，也能浏览实例内的目录，文件只会写进所选目录。');
+    show($('moddownload'));
+    if (!$('md-query').value.trim()) {
+      searchMods('server optimization');
+    }
+  }
+
+  function closeModDownload() {
+    hide($('moddownload'));
+    hide($('dl-modal'));
+  }
+
+  async function searchMods(query) {
+    var text = (query === undefined ? $('md-query').value : query).trim();
+    $('md-query').value = text;
+    var host = $('md-results');
+    host.textContent = '正在搜索…';
+    try {
+      var path = '/api/mod-download/search?query=' + encodeURIComponent(text)
+        + '&loader=' + encodeURIComponent($('md-loader').value)
+        + '&version=' + encodeURIComponent($('md-version').value.trim());
+      var data = await api('GET', path);
+      renderModResults(data);
+    } catch (error) {
+      host.textContent = '搜索失败：' + error.message;
+    }
+  }
+
+  function renderModResults(data) {
+    var host = $('md-results');
+    host.innerHTML = '';
+    var mods = (data && data.mods) || [];
+    $('md-crumb').textContent = 'Modrinth · ' + mods.length + ' 个结果';
+    if (!mods.length) {
+      host.textContent = '没有找到匹配的模组，试试英文关键词或切换加载器。';
+      return;
+    }
+    mods.forEach(function (entry) {
+      var row = el('div', 'mod-row');
+      var info = el('div', 'mod-info');
+      info.appendChild(el('strong', '', entry.title || entry.id));
+      info.appendChild(el('span', 'muted', entry.description || ''));
+      info.appendChild(el('span', 'mod-meta', (entry.source || 'Modrinth')
+        + ' · 下载 ' + (Number(entry.downloads) || 0).toLocaleString()));
+      row.appendChild(info);
+      var action = el('span', 'file-actions');
+      actionButton(action, '安装', 'primary', function () {
+        openDlModal(entry);
+      });
+      row.appendChild(action);
+      host.appendChild(row);
+    });
+  }
+
+  async function openDlModal(entry) {
+    mdState.project = entry.id;
+    mdState.title = entry.title || entry.id;
+    $('dl-title').textContent = '安装 · ' + mdState.title;
+    $('dl-version').innerHTML = '<option value="">读取版本中…</option>';
+    show($('dl-modal'));
+    try {
+      var path = '/api/mod-download/versions?project=' + encodeURIComponent(entry.id)
+        + '&loader=' + encodeURIComponent($('md-loader').value)
+        + '&version=' + encodeURIComponent($('md-version').value.trim());
+      var data = await api('GET', path);
+      var versions = data.versions || [];
+      $('dl-version').innerHTML = '';
+      if (!versions.length) {
+        $('dl-version').appendChild(el('option', '', '没有匹配版本'));
+      }
+      versions.forEach(function (version) {
+        var option = document.createElement('option');
+        option.value = version.id;
+        option.textContent = version.version + ' · ' + version.filename;
+        $('dl-version').appendChild(option);
+      });
+      await loadDlTargets();
+      updateDlPreview();
+    } catch (error) {
+      toast('读取版本失败：' + error.message, true);
+    }
+  }
+
+  async function loadDlTargets() {
+    var select = $('dl-instance');
+    select.innerHTML = '';
+    var data = await api('GET', '/api/mod-download/targets');
+    var instances = data.instances || [];
+    if (!instances.length) {
+      select.appendChild(el('option', '', '还没有实例'));
+      return;
+    }
+    instances.forEach(function (instance) {
+      var option = document.createElement('option');
+      option.value = instance.id;
+      option.textContent = instance.name + '（' + instance.engine + '）';
+      option.setAttribute('data-mods-dir', instance.mods_dir || 'mods');
+      select.appendChild(option);
+    });
+    syncDlPath();
+  }
+
+  function syncDlPath() {
+    var select = $('dl-instance');
+    var option = select.options[select.selectedIndex];
+    $('dl-path').value = option ? (option.getAttribute('data-mods-dir') || 'mods') : 'mods';
+    dlState.browsePath = $('dl-path').value.trim().replace(/^\/+|\/+$/g, '');
+    $('dl-browse-box').classList.add('hidden');
+    updateDlPreview();
+  }
+
+  function dlInstance() {
+    var select = $('dl-instance');
+    return select.options[select.selectedIndex] ? select.value : '';
+  }
+
+  function updateDlPreview() {
+    var option = $('dl-version').options[$('dl-version').selectedIndex];
+    var file = option ? option.textContent.split(' · ').slice(1).join(' · ') : '';
+    $('dl-preview').textContent = mdState.title + '\n版本：' + (option ? option.textContent : '-')
+      + '\n目标：' + (dlInstance() || '-') + ' / ' + ($('dl-path').value || '-') + '/'
+      + (file ? '\n文件：' + file : '');
+  }
+
+  async function browseDlDir(path) {
+    var id = dlInstance();
+    if (!id) {
+      toast('请先选择实例', true);
+      return;
+    }
+    var value = (path === undefined ? $('dl-path').value : path)
+      .trim().replace(/^\/+|\/+$/g, '');
+    try {
+      var data = await api('GET', '/api/instances/' + encodeURIComponent(id)
+        + '/files?path=' + encodeURIComponent(value));
+      dlState.browsePath = data.path || '';
+      $('dl-breadcrumb').textContent = (dlState.browsePath || '根目录') + '/';
+      $('dl-path').value = dlState.browsePath || '';
+      renderDlBrowse(data.items || []);
+      $('dl-browse-box').classList.remove('hidden');
+      updateDlPreview();
+    } catch (error) {
+      toast('浏览目录失败：' + error.message, true);
+    }
+  }
+
+  function renderDlBrowse(items) {
+    var host = $('dl-browse-list');
+    host.innerHTML = '';
+    var up = el('div', 'file-row up');
+    up.appendChild(el('span', 'file-icon', '↑'));
+    up.appendChild(el('span', 'file-name', '返回上级'));
+    up.onclick = function () {
+      var parent = dlState.browsePath.split('/').slice(0, -1).join('/');
+      browseDlDir(parent).catch(function (error) {
+        toast(error.message, true);
+      });
+    };
+    host.appendChild(up);
+    var dirs = items.filter(function (item) { return item.dir; });
+    if (!dirs.length) {
+      host.appendChild(el('div', 'muted', '当前目录没有子文件夹'));
+      return;
+    }
+    dirs.forEach(function (item) {
+      var row = el('div', 'file-row');
+      row.appendChild(el('span', 'file-icon', '📁'));
+      row.appendChild(el('span', 'file-name', item.name));
+      var actions = el('span', 'file-actions');
+      actionButton(actions, '进入', 'ghost', function () { browseDlDir(item.path); });
+      actionButton(actions, '选择此目录', 'primary', function () {
+        $('dl-path').value = item.path;
+        $('dl-browse-box').classList.add('hidden');
+        updateDlPreview();
+      });
+      row.appendChild(actions);
+      host.appendChild(row);
+    });
+  }
+
+  async function confirmDl() {
+    var option = $('dl-version').options[$('dl-version').selectedIndex];
+    if (!option || !option.value) {
+      toast('没有可安装的模组版本', true);
+      return;
+    }
+    var id = dlInstance();
+    if (!id) {
+      toast('请先选择实例', true);
+      return;
+    }
+    var versions = await api('GET', '/api/mod-download/versions?project=' + encodeURIComponent(mdState.project)
+      + '&loader=' + encodeURIComponent($('md-loader').value)
+      + '&version=' + encodeURIComponent($('md-version').value.trim()));
+    var picked = (versions.versions || []).find(function (row) { return row.id === option.value; });
+    if (!picked) {
+      toast('版本信息已失效，请重新打开', true);
+      return;
+    }
+    var confirm = $('dl-confirm');
+    confirm.disabled = true;
+    confirm.textContent = '下载中…';
+    try {
+      var result = await api('POST', '/api/mod-download/install', {
+        instance: id,
+        path: $('dl-path').value.trim() || 'mods',
+        url: picked.url,
+        filename: picked.filename
+      });
+      toast('已下载 ' + result.file + ' 到 ' + result.path + '/');
+      hide($('dl-modal'));
+    } catch (error) {
+      toast('下载失败：' + error.message, true);
+    } finally {
+      confirm.disabled = false;
+      confirm.textContent = '下载安装';
+    }
+  }
+
+  /* ---------------- 0.8.7：快捷指令 / 快捷入口 ---------------- */
+  // 所有按钮都落到实例控制台：命令类弹窗确认后发送，入口类直接打开现有抽屉。
+
+  var shortcutsState = { item: null, command: null };
+
+  var SHORTCUT_GROUPS = [
+    {
+      title: '游戏规则类 | 1.7.10–1.21.10',
+      items: [
+        { label: '死亡掉落设置', cmd: '/gamerule keepInventory {value}',
+          choices: [['false', '允许死亡掉落'], ['true', '死亡不掉落']] },
+        { label: '火势蔓延设置', cmd: '/gamerule doFireTick {value}',
+          choices: [['true', '火焰蔓延'], ['false', '火焰不蔓延']] },
+        { label: '防爆炸破坏设置', cmd: '/gamerule mobGriefing {value}',
+          choices: [['true', '允许生物破坏'], ['false', '防止爆炸 / 生物破坏']] },
+        { label: '生物生成设置', cmd: '/gamerule doMobSpawning {value}',
+          choices: [['true', '允许自然生成'], ['false', '禁止自然生成']] },
+        { label: '幻翼生成设置', cmd: '/gamerule doInsomnia {value}',
+          choices: [['true', '允许生成幻翼'], ['false', '禁止生成幻翼']] }
+      ]
+    },
+    {
+      title: '游戏规则类 | 1.21.11+',
+      items: [
+        { label: '死亡掉落设置', cmd: '/gamerule keepInventory {value}',
+          choices: [['false', '允许死亡掉落'], ['true', '死亡不掉落']] },
+        { label: '火势蔓延设置', cmd: '/gamerule doFireTick {value}',
+          choices: [['true', '火焰蔓延'], ['false', '火焰不蔓延']] },
+        { label: '防爆炸破坏设置', cmd: '/gamerule mobGriefing {value}',
+          choices: [['true', '允许生物破坏'], ['false', '防止爆炸 / 生物破坏']] },
+        { label: '生物生成设置', cmd: '/gamerule doMobSpawning {value}',
+          choices: [['true', '允许自然生成'], ['false', '禁止自然生成']] },
+        { label: '幻翼生成设置', cmd: '/gamerule doInsomnia {value}',
+          choices: [['true', '允许生成幻翼'], ['false', '禁止生成幻翼']] }
+      ]
+    },
+    {
+      title: '快捷指令类',
+      items: [
+        { label: '开启白名单', cmd: '/whitelist on' },
+        { label: '关闭白名单', cmd: '/whitelist off' },
+        { label: '给予白名单', cmd: '/whitelist add {player}', player: true },
+        { label: '设置管理员', cmd: '/op {player}', player: true },
+        { label: '禁用管理员', cmd: '/deop {player}', player: true },
+        { label: '查看在线玩家', cmd: '/list' },
+        { label: '查看地图种子', cmd: '/seed' },
+        { label: '封禁玩家ID', cmd: '/ban {player}', player: true },
+        { label: '解封玩家ID', cmd: '/pardon {player}', player: true },
+        { label: '踢出玩家', cmd: '/kick {player}', player: true },
+        { label: '设置创造模式', cmd: '/gamemode creative {player}', player: true },
+        { label: '设置生存模式', cmd: '/gamemode survival {player}', player: true },
+        { label: '设置冒险模式', cmd: '/gamemode adventure {player}', player: true },
+        { label: '设置观察者', cmd: '/gamemode spectator {player}', player: true }
+      ]
+    },
+    {
+      title: '环境与世界控制',
+      items: [
+        { label: '设置天气', cmd: '/weather {value} 600',
+          choices: [['clear', '晴天'], ['rain', '下雨'], ['thunder', '雷暴']] },
+        { label: '设置时间', cmd: '/time set {value}',
+          choices: [['day', '白天'], ['noon', '正午'], ['night', '夜晚'], ['midnight', '午夜']] },
+        { label: '修改难度', cmd: '/difficulty {value}',
+          choices: [['peaceful', '和平'], ['easy', '简单'], ['normal', '普通'], ['hard', '困难']] },
+        { label: '时间冻结控制', cmd: '/gamerule doDaylightCycle {value}',
+          choices: [['true', '冻结昼夜'], ['false', '恢复昼夜']] },
+        { label: '立即清理掉落物', cmd: '/kill @e[type=item]',
+          note: '删除全服所有掉落物，不可撤销。' },
+        { label: '设置世界边界', cmd: '/worldborder set {value}',
+          choices: [['100', '100 格'], ['500', '500 格'], ['1000', '1000 格'], ['5000', '5000 格']] }
+      ]
+    },
+    {
+      title: '快捷入口',
+      items: [
+        { label: '快速部署整合包', link: 'setup' },
+        { label: '游戏设置', link: 'settings' },
+        { label: '模组中心', link: 'mods' },
+        { label: '玩家管理', link: 'players' }
+      ]
+    }
+  ];
+
+  function luckPermsGroup(title) {
+    var perms = [
+      ['传送(tp)', 'minecraft.command.teleport'],
+      ['传送(teleport)', 'minecraft.command.teleport.other'],
+      ['游戏难度', 'minecraft.command.difficulty'],
+      ['游戏模式', 'minecraft.command.gamemode'],
+      ['游戏规则', 'minecraft.command.gamerule'],
+      ['修改天气', 'minecraft.command.weather'],
+      ['修改时间', 'minecraft.command.time'],
+      ['给予玩家物品', 'minecraft.command.give']
+    ];
+    return {
+      title: title,
+      items: perms.map(function (row) {
+        return {
+          label: row[0],
+          cmd: 'lp user {player} permission set ' + row[1] + ' true',
+          player: true,
+          note: '需要服务端已安装 LuckPerms；命令对全局玩家权限生效。'
+        };
+      })
+    };
+  }
+
+  function openShortcuts(item) {
+    shortcutsState.item = item;
+    $('shortcuts-title').textContent = '快捷指令 · ' + (item.name || item.id);
+    $('shortcuts-crumb').textContent = item.engine === 'fabric' ? 'Fabric / Java' : 'Horizon / Rust';
+    fillNote($('shortcuts-note'), '命令按钮会把指令写入实例控制台；需要实例正在运行才会被执行。'
+      + '「快捷入口」直接打开对应的管理面板。');
+    renderShortcuts();
+    show($('shortcuts'));
+  }
+
+  function closeShortcuts() {
+    hide($('shortcuts'));
+    hide($('cmd-modal'));
+    shortcutsState.item = null;
+    shortcutsState.command = null;
+  }
+
+  function renderShortcuts() {
+    var host = $('shortcuts-list');
+    host.innerHTML = '';
+    var groups = SHORTCUT_GROUPS.slice();
+    groups.push(luckPermsGroup('LuckPerms-(Neo)Forge | 全局玩家权限'));
+    groups.push(luckPermsGroup('LuckPerms-Fabric | 全局玩家权限'));
+    groups.forEach(function (group) {
+      var box = el('div', 'shortcut-group');
+      box.appendChild(el('h4', 'shortcut-title', group.title));
+      var row = el('div', 'shortcut-row');
+      group.items.forEach(function (item) {
+        var button = el('button', 'ghost', item.label);
+        button.type = 'button';
+        button.onclick = function () {
+          if (item.link) {
+            openShortcutLink(item.link);
+          } else {
+            openCommandDialog(item);
+          }
+        };
+        row.appendChild(button);
+      });
+      box.appendChild(row);
+      host.appendChild(box);
+    });
+  }
+
+  function openShortcutLink(key) {
+    var item = shortcutsState.item;
+    if (!item) {
+      return;
+    }
+    if (key === 'setup') {
+      if (item.engine !== 'fabric') {
+        toast('在线搭建仅用于 Fabric 实例', true);
+        return;
+      }
+      hide($('shortcuts'));
+      openSetup(item);
+    } else if (key === 'settings') {
+      hide($('shortcuts'));
+      openSettings(item);
+    } else if (key === 'mods') {
+      hide($('shortcuts'));
+      openMods(item);
+    } else if (key === 'players') {
+      hide($('shortcuts'));
+      openPlayers(item);
+    }
+  }
+
+  function openCommandDialog(def) {
+    shortcutsState.command = def;
+    $('cmd-title').textContent = def.label;
+    $('cmd-note').textContent = def.note || '确认后命令会写入该实例的控制台。';
+    var choice = $('cmd-choice');
+    choice.innerHTML = '';
+    (def.choices || []).forEach(function (pair) {
+      var option = document.createElement('option');
+      option.value = pair[0];
+      option.textContent = pair[1];
+      choice.appendChild(option);
+    });
+    choice.classList.toggle('hidden', !(def.choices && def.choices.length));
+    $('cmd-choice-label').classList.toggle('hidden', !(def.choices && def.choices.length));
+    $('cmd-player').classList.toggle('hidden', !def.player);
+    $('cmd-player-label').classList.toggle('hidden', !def.player);
+    if (def.player) {
+      $('cmd-player').value = '';
+    }
+    updateCommandPreview();
+    show($('cmd-modal'));
+  }
+
+  function commandPreview() {
+    var def = shortcutsState.command;
+    if (!def) {
+      return '';
+    }
+    var value = $('cmd-choice').value || '';
+    var player = ($('cmd-player').value || '').trim();
+    return def.cmd.replace('{value}', value).replace('{player}', player || '<玩家>');
+  }
+
+  function updateCommandPreview() {
+    $('cmd-preview').textContent = commandPreview();
+  }
+
+  async function sendShortcutCommand() {
+    var def = shortcutsState.command;
+    var item = shortcutsState.item;
+    if (!def || !item) {
+      return;
+    }
+    var player = ($('cmd-player').value || '').trim();
+    if (def.player && !player) {
+      toast('请先填写玩家 ID', true);
+      return;
+    }
+    var line = commandPreview();
+    if (consoleView.id !== item.id) {
+      consoleView.id = item.id;
+      consoleView.name = item.name || item.id;
+      consoleView.seq = 0;
+    }
+    var send = $('cmd-send');
+    send.disabled = true;
+    try {
+      await api('POST', consoleBase(), { line: line });
+      toast('已发送：' + line);
+      hide($('cmd-modal'));
+    } catch (error) {
+      toast('发送失败：' + error.message, true);
+    } finally {
+      send.disabled = false;
+    }
+  }
+
   /* ---------------- 0.7.1：控制台页（侧边导航排版） ---------------- */
 
   var cpState = { item: null, seq: 0, timer: null, tick: 0, openedAt: 0 };
@@ -774,15 +1243,14 @@
       ['文件', 'primary', function () { openFiles(item); }],
       ['设置', 'primary', function () { openSettings(item); }],
       ['备份', 'primary', function () { openBackups(item); }],
-      ['配置同步', 'ghost', function () { openSync(item); }],
       ['白名单', 'ghost', function () { openWhitelist(item); }],
-      ['Mods', 'ghost', function () { openMods(item); }]
+      ['Mods', 'ghost', function () { openMods(item); }],
+      ['快捷指令', 'ghost', function () { openShortcuts(item); }]
     ];
     if (item.engine === 'fabric') {
       manage.splice(1, 0,
         ['在线搭建', 'primary', function () { openSetup(item); }],
-        ['启动文件', 'ghost', function () { openLaunch(item); }],
-        ['兼容修复', 'ghost', function () { openCompat(item); }]);
+        ['启动文件', 'ghost', function () { openLaunch(item); }]);
     }
     manage.forEach(function (spec) {
       actionButton(manageRow, spec[0], spec[1], spec[2]);
@@ -946,10 +1414,10 @@
           }
           return;
         }
+        if (key === 'moddownload') { openModDownload(); return; }
         if (key === 'files') { openFiles(item); }
         if (key === 'backups') { openBackups(item); }
         if (key === 'players') { openPlayers(item); }
-        if (key === 'sync') { openSync(item); }
         if (key === 'whitelist') { openWhitelist(item); }
         if (key === 'mods') { openMods(item); }
         if (key === 'tunnel') { openTunnelPage(); }
@@ -1180,14 +1648,11 @@
     }
   }
 
-  /* ---------------- 0.5.0 在线搭建 / Android 兼容修复 ---------------- */
-  // 服务端可以从网络自动下载安装；问题 Mod 可一键隔离 / 还原。
+  /* ---------------- 0.5.0 在线搭建 ---------------- */
+  // 服务端可以从网络自动下载安装。
   // 控制台与节点进程常驻，搭建过程不会打断面板轮询。
 
   var setupView = { id: '', task: '', timer: null, versions: null, busy: false };
-  var compatView = { id: '' };
-  // 0.5.1：面板数据 ↔ 配置文件绑定同步。
-  var syncView = { id: '', busy: false };
 
   // 0.5.2：Fabric 全量版本（实测 539 项，含正式版 / 快照 / 实验版）。
   // 入参兼容字符串数组与 [{version, stable}] 对象数组；后者按正式版 /
@@ -1411,168 +1876,6 @@
       }
     } catch (error) {
       setupLog('读取任务状态失败：' + error.message);
-    }
-  }
-
-  async function openCompat(item) {
-    compatView.id = item.id;
-    $('compat-log').textContent = '';
-    $('compat-title').textContent = 'Android 兼容修复 · ' + (item.name || item.id);
-    show($('compat-modal'));
-    await refreshCompat();
-  }
-
-  async function refreshCompat() {
-    if (!compatView.id) {
-      return;
-    }
-    try {
-      var data = await api('GET',
-        '/api/instances/' + encodeURIComponent(compatView.id) + '/compat');
-      var lines = [
-        '自动隔离问题 Mod：' + (data.auto_isolate ? '开启' : '关闭'),
-        '已隔离 ' + (data.isolated_count || 0) + ' 个：'
-          + ((data.isolated || []).length ? (data.isolated || []).join('、') : '无'),
-        '',
-        '说明：EasyAuth 等 Mod 的 SQLite / JNA 原生库按 glibc 编译，',
-        'Android 的 bionic 无法加载，Mod 会直接 System.exit 停服。',
-        '隔离只把 jar 移到 ' + (data.isolated_dir || 'mods-disabled') + '/，可随时还原，不会删除文件。',
-        '在 mods/ 里新建 ' + (data.flag_file || '.mcnode-compat-off') + ' 可关闭自动隔离。'
-      ];
-      $('compat-log').textContent = lines.join('\n');
-      $('compat-auto').textContent = '自动隔离：' + (data.auto_isolate ? '开' : '关');
-      $('compat-auto').setAttribute('data-enabled', data.auto_isolate ? 'false' : 'true');
-    } catch (error) {
-      $('compat-log').textContent = '读取兼容状态失败：' + error.message;
-    }
-  }
-
-  async function compatAct(action, enabled) {
-    if (!compatView.id) {
-      return;
-    }
-    try {
-      var data = await api('POST',
-        '/api/instances/' + encodeURIComponent(compatView.id) + '/compat', {
-          action: action,
-          enabled: enabled
-        });
-      if (action === 'isolate') {
-        toast('已隔离 ' + ((data.moved || []).length) + ' 个问题 Mod');
-      } else if (action === 'restore') {
-        toast('已还原 ' + ((data.restored || []).length) + ' 个 Mod');
-      } else if (action === 'patch') {
-        toast('已对 ' + (data.patched || 0) + ' 个原生库打补丁');
-      } else {
-        toast('自动隔离已' + (enabled ? '开启' : '关闭'));
-      }
-      await refreshCompat();
-    } catch (error) {
-      toast('操作失败：' + error.message, true);
-    }
-  }
-
-  /* ---------------- 0.5.1 面板数据 ↔ 配置文件绑定同步 ---------------- */
-  // 磁盘配置文件是唯一事实来源：面板每次实时读取，保存时写回并同步
-  // node.json 的交叉字段；外部改文件后后端 watchdog 会自动回灌面板。
-
-  async function openSync(item) {
-    syncView.id = item.id;
-    $('sync-title').textContent = '配置同步 · ' + (item.name || item.id);
-    $('sync-summary').textContent = '正在读取绑定状态…';
-    $('sync-summary').className = 'modal-message';
-    $('sync-badge').textContent = '检查中';
-    $('sync-badge').className = 'modal-badge';
-    $('sync-bindings').innerHTML = '';
-    $('sync-files').innerHTML = '';
-    show($('sync-modal'));
-    await refreshSync();
-  }
-
-  function syncValue(value) {
-    return value === undefined || value === null ? '—' : String(value);
-  }
-
-  function renderSync(data) {
-    var summary = $('sync-summary');
-    summary.textContent = data.synced
-      ? '已同步：面板数据与磁盘配置文件一致（主配置 ' + (data.file || '-') + '）。'
-      : '存在不一致：面板端口与 ' + (data.file || '配置文件') + ' 的 '
-        + (data.port_key || 'server-port') + ' 不同，可用下方按钮一键对齐。';
-    summary.className = 'modal-message' + (data.synced ? ' ok' : ' warn');
-    var badge = $('sync-badge');
-    badge.textContent = data.synced ? '已同步' : '待同步';
-    badge.className = 'modal-badge ' + (data.synced ? 'ok' : 'warn');
-
-    var host = $('sync-bindings');
-    host.innerHTML = '';
-    (data.bindings || []).forEach(function (row) {
-      var item = el('div', 'sync-row' + (row.synced ? '' : ' out-of-sync'));
-      var left = el('div', 'sync-row-main');
-      left.appendChild(el('strong', '', row.label || row.key));
-      left.appendChild(el('span', 'sync-key', row.key));
-      item.appendChild(left);
-      var values = el('div', 'sync-values');
-      values.appendChild(el('span', '', '面板 ' + syncValue(row.panel)));
-      values.appendChild(el('span', '', '磁盘 ' + syncValue(row.disk)));
-      item.appendChild(values);
-      item.appendChild(el('span', 'sync-badge ' + (row.synced ? 'ok' : 'warn'),
-        row.synced ? '已绑定' : '待同步'));
-      item.appendChild(el('div', 'sync-note', row.note || ''));
-      host.appendChild(item);
-    });
-
-    var files = $('sync-files');
-    files.innerHTML = '';
-    (data.files || []).forEach(function (file) {
-      var line = el('div', 'sync-file' + (file.exists ? '' : ' missing'));
-      line.appendChild(el('strong', '', file.name));
-      line.appendChild(el('span', 'sync-role', file.role || ''));
-      line.appendChild(el('span', 'sync-meta',
-        file.exists
-          ? (Math.round(file.size / 1024 * 10) / 10) + ' KB · '
-            + (file.mtime ? new Date(file.mtime * 1000).toLocaleString() : '未知时间')
-          : '不存在（启动或同步时会自动补齐）'));
-      files.appendChild(line);
-    });
-  }
-
-  async function refreshSync() {
-    if (!syncView.id) {
-      return;
-    }
-    try {
-      var data = await api('GET',
-        '/api/instances/' + encodeURIComponent(syncView.id) + '/sync');
-      renderSync(data);
-    } catch (error) {
-      $('sync-summary').textContent = '读取失败：' + error.message;
-    }
-  }
-
-  async function syncAct(direction) {
-    if (!syncView.id || syncView.busy) {
-      return;
-    }
-    syncView.busy = true;
-    try {
-      var data = await api('POST',
-        '/api/instances/' + encodeURIComponent(syncView.id) + '/sync', {
-          direction: direction
-        });
-      var changes = data.changes || [];
-      toast(changes.length
-        ? '同步完成：' + changes.join('；')
-        : '已经一致，无需改动');
-      await refreshSync();
-      // 设置抽屉若正开着同一个实例，同步后立刻刷新，避免显示旧值。
-      if (settings.id === syncView.id && !$('settings').classList.contains('hidden')) {
-        await Promise.all([loadConfig(), loadPort()]);
-      }
-    } catch (error) {
-      toast('同步失败：' + error.message, true);
-    } finally {
-      syncView.busy = false;
     }
   }
 
@@ -2023,6 +2326,12 @@
     actions.className = 'file-actions';
 
     if (item.dir) {
+      row.title = '双击进入文件夹';
+      row.ondblclick = function () {
+        loadDir(item.path).catch(function (error) {
+          toast(error.message, true);
+        });
+      };
       actionButton(actions, '打开', 'ghost', function () {
         loadDir(item.path).catch(function (error) {
           toast(error.message, true);
@@ -4304,10 +4613,9 @@
     var mods = data.mods || [];
     var dir = data.dir || 'horizon-mods';
     $('mods-crumb').textContent = mods.length + ' 个 · ' + dir + '/';
-    fillNote($('mods-note'), 'Horizon 服务端 mod 是 wasm32 编译出的 .hmod 组件，放到实例目录的 '
-      + dir + '/ 后由 Horizon 内置加载器加载；启用状态写在 '
-      + (data.index || 'horizon-mods.txt') + ' 的 mod.<id>:true|false。'
-      + '\n上传后默认启用，改动需重启实例生效；面板按「文件名去掉 .hmod」作为 mod id。');
+    fillNote($('mods-note'), '这里列出实例目录 ' + dir + '/ 下的所有文件。Horizon 只加载 wasm32 编译的 .hmod 组件；'
+      + '.hmod 可在这里启停，其他文件仅供查看 / 删除。启用状态写在 '
+      + (data.index || 'horizon-mods.txt') + ' 的 mod.<id>:true|false，改动需重启实例生效。');
 
     var box = $('mods-list');
     box.innerHTML = '';
@@ -4325,7 +4633,7 @@
 
       var icon = document.createElement('span');
       icon.className = 'file-icon';
-      icon.textContent = '🧩';
+      icon.textContent = entry.is_mod ? '🧩' : '📄';
       row.appendChild(icon);
 
       var name = document.createElement('span');
@@ -4340,14 +4648,16 @@
 
       var badge = document.createElement('span');
       badge.className = 'mod-badge';
-      badge.textContent = entry.enabled ? '已启用' : '已停用';
+      badge.textContent = entry.is_mod ? (entry.enabled ? '已启用' : '已停用') : '普通文件';
       row.appendChild(badge);
 
       var actions = document.createElement('span');
       actions.className = 'file-actions';
-      actionButton(actions, entry.enabled ? '停用' : '启用', entry.enabled ? 'ghost' : 'primary', function () {
-        toggleMod(entry);
-      });
+      if (entry.is_mod) {
+        actionButton(actions, entry.enabled ? '停用' : '启用', entry.enabled ? 'ghost' : 'primary', function () {
+          toggleMod(entry);
+        });
+      }
       actionButton(actions, '删除', 'danger', function () {
         removeMod(entry);
       });
@@ -4491,7 +4801,7 @@
         + ' · 共 ' + ((settings.schema && settings.schema.total) || 0) + ' 项'
         + (settings.synced
           ? ' · 已与面板同步'
-          : ' · 端口与面板不一致，请点「配置同步」');
+          : ' · 端口与磁盘配置不一致，保存设置后生效');
     } catch (error) {
       toast('读取配置失败：' + error.message, true);
     }
@@ -4804,7 +5114,7 @@
       var extra = el('div', 'muted port-extra',
         (data.synced
           ? '面板与配置文件已同步'
-          : '注意：面板端口 ' + data.game_port + ' 与磁盘 ' + data.disk_port + ' 不一致，请点「配置同步」')
+          : '注意：面板端口 ' + data.game_port + ' 与磁盘 ' + data.disk_port + ' 不一致，以磁盘配置为准')
         + ' · 关联端口 · query ' + (data.query_port || '-')
         + ' · management ' + (data.management_port || '-')
         + ' · bedrock ' + (data.bedrock_port || '-')
@@ -4938,40 +5248,11 @@
     $('launch-save').onclick = saveLaunch;
     $('launch-reload').onclick = reloadLaunch;
     $('launch-main-detect').onclick = detectMainFromJar;
-    // 0.5.0：在线搭建与 Android 兼容修复。
+    // 0.5.0：在线搭建。
     $('setup-close').onclick = closeSetup;
     $('setup-start').onclick = submitSetup;
     $('setup-filter').oninput = function () {
       filterSetupVersions(this.value);
-    };
-    $('compat-close').onclick = function () {
-      compatView.id = '';
-      hide($('compat-modal'));
-    };
-    $('compat-isolate').onclick = function () {
-      compatAct('isolate');
-    };
-    $('compat-restore').onclick = function () {
-      compatAct('restore');
-    };
-    $('compat-patch').onclick = function () {
-      compatAct('patch');
-    };
-    $('compat-auto').onclick = function () {
-      var enabled = this.getAttribute('data-enabled') !== 'false';
-      compatAct('auto', enabled);
-    };
-    // 0.5.1：面板数据 ↔ 配置文件绑定同步。
-    $('sync-close').onclick = function () {
-      syncView.id = '';
-      hide($('sync-modal'));
-    };
-    $('sync-refresh').onclick = refreshSync;
-    $('sync-from-disk').onclick = function () {
-      syncAct('from-disk');
-    };
-    $('sync-to-disk').onclick = function () {
-      syncAct('to-disk');
     };
     $('settings-save').onclick = saveSettings;
     $('settings-reset').onclick = resetSettings;
@@ -5017,6 +5298,26 @@
       input.click();
     };
     $('mods-input').onchange = handleModUpload;
+    $('md-close').onclick = closeModDownload;
+    $('md-search-btn').onclick = function () { searchMods(); };
+    $('md-query').onkeydown = function (event) {
+      if (event.key === 'Enter') { searchMods(); }
+    };
+    Array.prototype.forEach.call(document.querySelectorAll('.md-hot-btn'), function (button) {
+      button.onclick = function () { searchMods(button.getAttribute('data-query')); };
+    });
+    $('dl-cancel').onclick = function () { hide($('dl-modal')); };
+    $('dl-instance').onchange = syncDlPath;
+    $('dl-path').oninput = updateDlPreview;
+    $('dl-browse').onclick = function () { browseDlDir(); };
+    $('dl-confirm').onclick = confirmDl;
+    $('shortcuts-close').onclick = closeShortcuts;
+    $('cmd-cancel').onclick = function () {
+      hide($('cmd-modal'));
+    };
+    $('cmd-send').onclick = sendShortcutCommand;
+    $('cmd-choice').onchange = updateCommandPreview;
+    $('cmd-player').oninput = updateCommandPreview;
     $('files-close').onclick = function () {
       hide($('files'));
     };

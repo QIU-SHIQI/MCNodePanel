@@ -15,6 +15,7 @@ mod json;
 mod jvm;
 mod manager;
 mod metrics;
+mod mod_download;
 mod mods;
 mod net;
 mod panel;
@@ -36,7 +37,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const VERSION: &str = "0.8.5";
+pub const VERSION: &str = "0.8.7";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
