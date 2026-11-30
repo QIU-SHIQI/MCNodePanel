@@ -2346,3 +2346,69 @@ button:disabled {
 .instance-quick button {
   flex: 1;
 }
+
+/* 0.7.0：实例卡片内直接铺开的控制台 / 玩家内容 */
+.instance-quick button.on {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+.instance-inline {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  padding: 10px;
+  margin: 8px 0 10px;
+}
+.instance-inline.hidden {
+  display: none;
+}
+.inline-console {
+  margin: 0;
+  max-height: 190px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 11px;
+  line-height: 1.45;
+  padding: 8px;
+  border-radius: 7px;
+  background: #10151f;
+  color: #d8e0ef;
+}
+.inline-cmd-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.inline-cmd-row input {
+  flex: 1;
+  min-width: 0;
+}
+.inline-head {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+  word-break: break-all;
+}
+.inline-player-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.inline-player-row span {
+  color: var(--muted);
+  font-size: 11px;
+}
+.inline-full {
+  display: block;
+  margin: 8px 0 0 auto;
+  padding: 4px 8px;
+  font-size: 11px;
+  border: 0;
+  background: transparent;
+  color: var(--brand);
+  cursor: pointer;
+}

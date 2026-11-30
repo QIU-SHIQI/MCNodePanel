@@ -233,9 +233,18 @@
     // 在实例卡片顶部单独占一行，打开列表就能直接点到。
     var quick = document.createElement('div');
     quick.className = 'instance-quick';
-    actionButton(quick, '控制台', 'primary', function () { openConsole(item); });
-    actionButton(quick, '玩家', 'primary', function () { openPlayers(item); });
+    actionButton(quick, '控制台', 'primary', function (button) {
+      toggleInline(item, 'console', button);
+    });
+    actionButton(quick, '玩家', 'primary', function (button) {
+      toggleInline(item, 'players', button);
+    });
     card.appendChild(quick);
+
+    // 0.7.0：内容直接铺在实例卡片里，不再跳抽屉。
+    var inline = document.createElement('div');
+    inline.className = 'instance-inline hidden';
+    card.appendChild(inline);
 
     var actions = document.createElement('div');
     actions.className = 'instance-actions';
@@ -282,6 +291,201 @@
 
     card.appendChild(actions);
     return card;
+  }
+
+  /* ---------------- 0.7.0：实例卡片内直接展开控制台 / 玩家 ---------------- */
+
+  var inlineState = { id: '', kind: '', seq: 0, timer: null, box: null, button: null };
+
+  function closeInline() {
+    if (inlineState.timer) {
+      window.clearInterval(inlineState.timer);
+      inlineState.timer = null;
+    }
+    if (inlineState.box) {
+      inlineState.box.classList.add('hidden');
+      inlineState.box.innerHTML = '';
+    }
+    if (inlineState.button) {
+      inlineState.button.classList.remove('on');
+    }
+    inlineState.id = '';
+    inlineState.kind = '';
+    inlineState.seq = 0;
+    inlineState.box = null;
+    inlineState.button = null;
+  }
+
+  function toggleInline(item, kind, button) {
+    if (inlineState.id === item.id && inlineState.kind === kind) {
+      closeInline();
+      return;
+    }
+    closeInline();
+    var card = button.closest ? button.closest('.instance') : null;
+    var box = card ? card.querySelector('.instance-inline') : null;
+    if (!box) {
+      openConsole(item);
+      return;
+    }
+    inlineState.id = item.id;
+    inlineState.kind = kind;
+    inlineState.seq = 0;
+    inlineState.box = box;
+    inlineState.button = button;
+    button.classList.add('on');
+    box.classList.remove('hidden');
+    box.innerHTML = '';
+    if (kind === 'console') {
+      var pre = document.createElement('pre');
+      pre.className = 'inline-console mono';
+      pre.textContent = '连接中…';
+      box.appendChild(pre);
+      var row = document.createElement('div');
+      row.className = 'inline-cmd-row';
+      var input = document.createElement('input');
+      input.type = 'text';
+      input.placeholder = '输入命令，回车发送（如 list）';
+      var send = document.createElement('button');
+      send.type = 'button';
+      send.className = 'ghost';
+      send.textContent = '发送';
+      var sendCmd = async function () {
+        var text = input.value.trim();
+        if (!text || !inlineState.id) {
+          return;
+        }
+        input.value = '';
+        try {
+          await api('POST', '/api/instances/' + encodeURIComponent(inlineState.id)
+            + '/console', { line: text });
+        } catch (error) {
+          toast(error.message, true);
+        }
+      };
+      input.onkeydown = function (event) {
+        if (event.key === 'Enter') {
+          sendCmd();
+        }
+      };
+      send.onclick = sendCmd;
+      row.appendChild(input);
+      row.appendChild(send);
+      box.appendChild(row);
+      var full = document.createElement('button');
+      full.type = 'button';
+      full.className = 'inline-full';
+      full.textContent = '打开完整控制台 ↗';
+      full.onclick = function () {
+        closeInline();
+        openConsole(item);
+      };
+      box.appendChild(full);
+    }
+    pollInline();
+    inlineState.timer = window.setInterval(pollInline, 2000);
+  }
+
+  function renderInlinePlayers(box, data) {
+    box.innerHTML = '';
+    var head = document.createElement('div');
+    head.className = 'inline-head';
+    var online = data.online || [];
+    head.textContent = '在线 ' + (Number(data.online_count) || 0)
+      + (Number(data.max_players) ? ' / ' + data.max_players : '')
+      + (online.length ? ' · ' + online.join('、') : ' · 暂无玩家在线');
+    box.appendChild(head);
+    var rows = data.players || [];
+    if (!rows.length) {
+      var empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = '存档里还没有统计数据，玩家上线玩过之后才会出现。';
+      box.appendChild(empty);
+    }
+    rows.forEach(function (row) {
+      var line = document.createElement('div');
+      line.className = 'inline-player-row';
+      var name = document.createElement('strong');
+      name.textContent = (row.name || '玩家') + (row.online ? ' ●' : '');
+      var stat = document.createElement('span');
+      stat.textContent = '时长 ' + (row.play_text || '—')
+        + ' · 死亡 ' + (Number(row.deaths) || 0)
+        + ' · 击杀 ' + (Number(row.mob_kills) || 0)
+        + ' · 挖掘 ' + (Number(row.mined) || 0)
+        + ' · ' + (Number(row.distance_km) || 0) + ' km';
+      line.appendChild(name);
+      line.appendChild(stat);
+      box.appendChild(line);
+    });
+    var full = document.createElement('button');
+    full.type = 'button';
+    full.className = 'inline-full';
+    full.textContent = '打开玩家详情页 ↗';
+    var currentItem = itemFromId(inlineState.id);
+    full.onclick = function () {
+      closeInline();
+      openPlayers(currentItem);
+    };
+    box.appendChild(full);
+  }
+
+  function itemFromId(id) {
+    var all = (state && state.instances) || [];
+    var list = Array.isArray(all) ? all : Object.keys(all).map(function (key) { return all[key]; });
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === id) {
+        return list[i];
+      }
+    }
+    return { id: id, name: id };
+  }
+
+  async function pollInline() {
+    if (!inlineState.id || !inlineState.box) {
+      return;
+    }
+    var id = inlineState.id;
+    var kind = inlineState.kind;
+    try {
+      if (kind === 'console') {
+        var data = await api('GET', '/api/instances/' + encodeURIComponent(id)
+          + '/console?since=' + inlineState.seq + '&limit=80');
+        if (id !== inlineState.id || kind !== inlineState.kind) {
+          return;
+        }
+        var pre = inlineState.box.querySelector('.inline-console');
+        if (!pre) {
+          return;
+        }
+        (data.lines || []).forEach(function (line) {
+          var text = line.text || '';
+          if (text) {
+            pre.textContent += (pre.textContent === '连接中…' ? '' : '\n') + text;
+          }
+          if (line.seq) {
+            inlineState.seq = line.seq;
+          }
+        });
+        var lines = pre.textContent.split('\n');
+        if (lines.length > 80) {
+          pre.textContent = lines.slice(lines.length - 80).join('\n');
+        }
+        pre.scrollTop = pre.scrollHeight;
+      } else {
+        var players = await api('GET', '/api/instances/' + encodeURIComponent(id) + '/players');
+        if (id !== inlineState.id || kind !== inlineState.kind) {
+          return;
+        }
+        renderInlinePlayers(inlineState.box, players);
+      }
+    } catch (error) {
+      if (inlineState.box && inlineState.kind === 'console') {
+        var out = inlineState.box.querySelector('.inline-console');
+        if (out && out.textContent === '连接中…') {
+          out.textContent = '读取失败：' + error.message;
+        }
+      }
+    }
   }
 
   function actionButton(parent, label, variant, handler) {
