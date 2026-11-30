@@ -38,6 +38,75 @@
   </div>
 </header>
 
+<!-- 0.7.1：控制台页（参考枫叶面板排版：侧边导航 + 信息头卡 + 三资源卡 + 大控制台） -->
+<section id="console-page" class="console-page hidden">
+  <aside class="cp-side">
+    <div class="cp-side-title">导航</div>
+    <button type="button" class="cp-nav" data-cp="back">服务器列表</button>
+    <div class="cp-side-sep"></div>
+    <div class="cp-side-title">常用</div>
+    <button type="button" class="cp-nav on" data-cp="console">控制台</button>
+    <button type="button" class="cp-nav" data-cp="files">文件管理</button>
+    <button type="button" class="cp-nav" data-cp="backups">备份管理</button>
+    <button type="button" class="cp-nav" data-cp="players">玩家管理</button>
+    <div class="cp-side-sep"></div>
+    <div class="cp-side-title">配置</div>
+    <button type="button" class="cp-nav" data-cp="sync">配置同步</button>
+    <button type="button" class="cp-nav" data-cp="whitelist">白名单</button>
+    <button type="button" class="cp-nav" data-cp="mods">Mods</button>
+    <button type="button" class="cp-nav" data-cp="tunnel">内网穿透</button>
+    <div class="cp-side-foot" id="cp-foot">MC Node 面板</div>
+  </aside>
+
+  <div class="cp-main">
+    <div class="cp-head card">
+      <div class="cp-head-left">
+        <div class="cp-title-row">
+          <strong id="cp-name">服务器</strong>
+          <span id="cp-status" class="pill stopped">已停止</span>
+        </div>
+        <div class="cp-sub" id="cp-sub">游戏地址 - · 服务器 ID - · 运行时间 -</div>
+      </div>
+      <div class="cp-head-actions">
+        <button id="cp-start" class="primary" type="button">启动</button>
+        <button id="cp-restart" class="ghost" type="button">重启</button>
+        <button id="cp-stop" class="ghost" type="button">停止</button>
+      </div>
+    </div>
+
+    <div class="cp-metrics">
+      <div class="cp-metric card">
+        <div class="cp-metric-label">CPU 当前负载</div>
+        <div class="cp-metric-value" id="cp-cpu">-</div>
+        <div class="cp-metric-icon">▦</div>
+      </div>
+      <div class="cp-metric card">
+        <div class="cp-metric-label">已用内存</div>
+        <div class="cp-metric-value" id="cp-ram">-</div>
+        <div class="cp-metric-icon">▤</div>
+      </div>
+      <div class="cp-metric card">
+        <div class="cp-metric-label">已用存储</div>
+        <div class="cp-metric-value" id="cp-disk">-</div>
+        <div class="cp-metric-icon">▣</div>
+      </div>
+    </div>
+
+    <div class="cp-console card">
+      <div class="cp-console-head">
+        <span class="cp-console-title">控制台 · <span id="cp-version">-</span></span>
+        <span class="cp-online" id="cp-online">在线人数 0</span>
+        <button id="cp-clear" class="ghost" type="button">清空</button>
+      </div>
+      <div id="cp-log" class="cp-log mono">连接中…</div>
+      <div class="cp-cmd-row">
+        <input id="cp-cmd" type="text" placeholder="输入命令，回车发送（如 list）">
+        <button id="cp-send" class="primary" type="button">发送</button>
+      </div>
+    </div>
+  </div>
+</section>
+
 <main>
   <section id="overview" class="stats"></section>
 

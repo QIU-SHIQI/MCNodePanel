@@ -731,26 +731,211 @@
     return '/api/instances/' + encodeURIComponent(consoleView.id) + '/console';
   }
 
-  function openConsole(item) {
-    consoleView.id = item.id;
-    consoleView.name = item.name || item.id;
-    consoleView.seq = 0;
-    consoleView.phase = '';
-    $('console-title').textContent = '控制台 · ' + consoleView.name;
-    $('console-meta').textContent = 'ID ' + item.id + ' · ' + engineLabel(item);
-    $('console-output').textContent = '';
-    $('console-command').value = '';
-    setConsoleDisabled(true);
-    setConsolePhase('connecting', null);
-    show($('console'));
-    pollConsole().then(startConsolePolling);
-  }
+  /* ---------------- 0.7.1：控制台页（侧边导航排版） ---------------- */
+
+  var cpState = { item: null, seq: 0, timer: null, tick: 0 };
 
   function closeConsole() {
-    stopConsolePolling();
-    consoleView.id = '';
-    consoleView.seq = 0;
-    hide($('console'));
+    if (cpState.timer) {
+      window.clearInterval(cpState.timer);
+      cpState.timer = null;
+    }
+    $('console-page').classList.add('hidden');
+    document.body.classList.remove('cp-open');
+    cpState.item = null;
+    cpState.seq = 0;
+  }
+
+  function openConsole(item) {
+    if (typeof closeInline === 'function') {
+      closeInline();
+    }
+    cpState.item = item;
+    cpState.seq = 0;
+    cpState.tick = 0;
+    document.body.classList.add('cp-open');
+    $('console-page').classList.remove('hidden');
+    $('cp-name').textContent = item.name || item.id;
+    var running = item.phase === 'running';
+    $('cp-status').textContent = running ? '在线' : '已停止';
+    $('cp-status').className = 'pill ' + (running ? 'running' : 'stopped');
+    var address = '';
+    try {
+      address = ($('lan-url').dataset.url || '').trim();
+    } catch (error) {
+      address = '';
+    }
+    var host = address ? address.replace(/^https?:\/\//, '').split('/')[0] : '-';
+    $('cp-sub').textContent = '游戏地址 ' + host + ':' + (item.game_port || '-')
+      + ' · 服务器 ID ' + item.id + ' · 引擎 ' + engineLabel(item)
+      + (item.game_version ? ' · 版本 ' + item.game_version : '');
+    $('cp-version').textContent = (item.game_version || '-')
+      + (item.loader_version ? ' · Loader ' + item.loader_version : '');
+    $('cp-log').textContent = '';
+    $('cp-cmd').value = '';
+    cpPoll();
+    cpMetrics();
+    cpOnline();
+    if (cpState.timer) {
+      window.clearInterval(cpState.timer);
+    }
+    cpState.timer = window.setInterval(function () {
+      cpState.tick++;
+      cpPoll();
+      if (cpState.tick % 4 === 0) {
+        cpMetrics();
+        cpOnline();
+      }
+    }, 1200);
+  }
+
+  function cpBase() {
+    return '/api/instances/' + encodeURIComponent(cpState.item ? cpState.item.id : '');
+  }
+
+  function cpLine(row) {
+    var text = row.text || '';
+    var line = document.createElement('div');
+    var match = text.match(/^(\[[0-9][0-9]:[0-9][0-9]:[0-9][0-9][^\]]*\])/);
+    var time = document.createElement('span');
+    time.className = 'cp-ts';
+    time.textContent = match ? (match[1] + ' ') : '';
+    line.appendChild(time);
+    var body = document.createElement('span');
+    var lower = text.toLowerCase();
+    body.className = lower.indexOf('error') >= 0 || lower.indexOf('exception') >= 0
+      ? 'cp-lv-error'
+      : (lower.indexOf('warn') >= 0 ? 'cp-lv-warn' : 'cp-lv-info');
+    body.textContent = match ? text.slice(match[1].length).trimStart() : text;
+    line.appendChild(body);
+    return line;
+  }
+
+  async function cpPoll() {
+    if (!cpState.item) {
+      return;
+    }
+    try {
+      var data = await api('GET', cpBase() + '/console?since=' + cpState.seq + '&limit=80');
+      if (!cpState.item) {
+        return;
+      }
+      var out = $('cp-log');
+      (data.lines || []).forEach(function (row) {
+        if (row.text) {
+          out.appendChild(cpLine(row));
+        }
+        if (row.seq) {
+          cpState.seq = row.seq;
+        }
+      });
+      var rows = Array.prototype.slice.call(out.children);
+      if (rows.length > 200) {
+        rows.slice(0, rows.length - 200).forEach(function (node) { node.remove(); });
+      }
+      out.scrollTop = out.scrollHeight;
+    } catch (error) {
+      if ($('cp-log').textContent === '') {
+        $('cp-log').textContent = '读取失败：' + error.message;
+      }
+    }
+  }
+
+  async function cpMetrics() {
+    try {
+      var data = await api('GET', '/api/metrics');
+      var cpu = data.cpu || {};
+      var ram = data.ram || {};
+      var storage = (data.storage || [])[0] || {};
+      $('cp-cpu').textContent = (cpuSourceLabel(cpu) + (Number(cpu.percent) || 0).toFixed(1)
+        + '% / ' + ((Number(cpu.cores) || 0) * 100) + '%');
+      $('cp-ram').textContent = fmtBytes(ram.used) + ' / ' + fmtBytes(ram.total);
+      $('cp-disk').textContent = fmtBytes(storage.used) + ' / ' + fmtBytes(storage.total);
+    } catch (error) {
+      /* 资源卡读取失败就保持上一次的值 */
+    }
+  }
+
+  function cpuSourceLabel(cpu) {
+    return (cpu.source === 'loadavg' || cpu.source === 'procs') ? '≈' : '';
+  }
+
+  async function cpOnline() {
+    if (!cpState.item) {
+      return;
+    }
+    try {
+      var data = await api('GET', cpBase() + '/players');
+      $('cp-online').textContent = '在线人数 ' + (Number(data.online_count) || 0)
+        + (Number(data.max_players) ? ' / ' + data.max_players : '');
+    } catch (error) {
+      $('cp-online').textContent = '在线人数 -';
+    }
+  }
+
+  function bindConsolePage() {
+    Array.prototype.forEach.call(document.querySelectorAll('.cp-nav'), function (button) {
+      button.onclick = function () {
+        var key = button.getAttribute('data-cp');
+        var item = cpState.item;
+        if (key === 'back') {
+          closeConsole();
+          return;
+        }
+        Array.prototype.forEach.call(document.querySelectorAll('.cp-nav'), function (other) {
+          other.classList.toggle('on', other === button);
+        });
+        if (key === 'console') {
+          return;
+        }
+        if (key === 'files') { openFiles(item); }
+        if (key === 'backups') { openBackups(item); }
+        if (key === 'players') { openPlayers(item); }
+        if (key === 'sync') { openSync(item); }
+        if (key === 'whitelist') { openWhitelist(item); }
+        if (key === 'mods') { openMods(item); }
+        if (key === 'tunnel') { openTunnel(); }
+      };
+    });
+    $('cp-start').onclick = function () { cpAct('start'); };
+    $('cp-restart').onclick = function () { cpAct('restart'); };
+    $('cp-stop').onclick = function () { cpAct('stop'); };
+    $('cp-clear').onclick = async function () {
+      if (!cpState.item) { return; }
+      try {
+        await api('POST', cpBase() + '/console/clear', {});
+        $('cp-log').textContent = '';
+        cpState.seq = 0;
+      } catch (error) {
+        toast(error.message, true);
+      }
+    };
+    var send = async function () {
+      if (!cpState.item) { return; }
+      var text = $('cp-cmd').value.trim();
+      if (!text) { return; }
+      $('cp-cmd').value = '';
+      try {
+        await api('POST', cpBase() + '/console', { line: text });
+        cpPoll();
+      } catch (error) {
+        toast(error.message, true);
+      }
+    };
+    $('cp-send').onclick = send;
+    $('cp-cmd').onkeydown = function (event) {
+      if (event.key === 'Enter') { send(); }
+    };
+  }
+
+  async function cpAct(action) {
+    if (!cpState.item) { return; }
+    try {
+      await act(cpState.item.id, action);
+      window.setTimeout(function () { cpMetrics(); cpOnline(); }, 400);
+    } catch (error) {
+      toast(error.message, true);
+    }
   }
 
   function startConsolePolling() {
@@ -4609,6 +4794,7 @@
     $('theme-toggle').onclick = cycleTheme;
 
     $('console-close').onclick = closeConsole;
+    bindConsolePage();
     $('console-clear').onclick = clearConsole;
     $('console-send').onclick = sendConsoleCommand;
     $('console-autoscroll').onclick = function (event) {
