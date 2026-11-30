@@ -1312,6 +1312,22 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
             }
         }
 
+        // ---- 0.6.6：玩家概览（在线人数 + stats 数据）----
+        ["api", "instances", id, "players"]
+            if request.method == "GET" =>
+        {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            let Some(instance) = state.instances.get(*id) else {
+                return Response::error(404, "实例不存在");
+            };
+            let dir = state.instance_dir(id);
+            let running = instance.child.is_some();
+            Response::json(200, &crate::players::snapshot(&dir, running))
+        }
+
         // ---- 0.3.0：Horizon 服务端 mod（.hmod）管理 ----
         ["api", "instances", id, "mods"] => {
             let state = match lock_state(shared) {

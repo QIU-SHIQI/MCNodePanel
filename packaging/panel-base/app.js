@@ -260,6 +260,7 @@
       ['备份', 'primary', function () { openBackups(item); }],
       ['配置同步', 'ghost', function () { openSync(item); }],
       ['白名单', 'ghost', function () { openWhitelist(item); }],
+      ['玩家', 'ghost', function () { openPlayers(item); }],
       ['Mods', 'ghost', function () { openMods(item); }]
     ];
     if (item.engine === 'fabric') {
@@ -2584,6 +2585,136 @@
     return '/api/instances/' + encodeURIComponent(modsState.id);
   }
 
+  /* ---------------- 0.6.6：玩家概览 ---------------- */
+
+  var playersState = { id: '', name: '', timer: null, busy: false };
+
+  function playersRoot() {
+    return '/api/instances/' + encodeURIComponent(playersState.id) + '/players';
+  }
+
+  function openPlayers(item) {
+    playersState.id = item.id;
+    playersState.name = item.name || item.id;
+    $('players-title').textContent = '玩家 · ' + playersState.name;
+    $('players-crumb').textContent = '加载中';
+    $('players-online').textContent = '读取中…';
+    $('players-list').textContent = '';
+    $('players-updated').textContent = '';
+    show($('players'));
+    fillNote($('players-note'), '在线人数来自服务端日志里的加入/离开事件（实例停止后归零）；'
+      + '在线时长、死亡次数等来自存档的 stats JSON，服务端写盘后才会更新。'
+      + '\n没有产生统计数据的新玩家不会出现在列表里，但会出现在上方在线名单中。');
+    loadPlayers();
+    if (playersState.timer) {
+      window.clearInterval(playersState.timer);
+    }
+    playersState.timer = window.setInterval(loadPlayers, 5000);
+  }
+
+  function closePlayers() {
+    hide($('players'));
+    if (playersState.timer) {
+      window.clearInterval(playersState.timer);
+      playersState.timer = null;
+    }
+  }
+
+  function fmtNum(n) {
+    var v = Number(n) || 0;
+    return v.toLocaleString ? v.toLocaleString('zh-CN') : String(v);
+  }
+
+  async function loadPlayers() {
+    if (playersState.busy || !playersState.id) {
+      return;
+    }
+    playersState.busy = true;
+    try {
+      renderPlayers(await api('GET', playersRoot()));
+    } catch (error) {
+      $('players-crumb').textContent = '读取失败';
+      $('players-online').textContent = error.message;
+    } finally {
+      playersState.busy = false;
+    }
+  }
+
+  function playerStat(num, label) {
+    var box = document.createElement('div');
+    box.className = 'player-stat';
+    var value = document.createElement('span');
+    value.className = 'ps-num';
+    value.textContent = num;
+    var caption = document.createElement('span');
+    caption.className = 'ps-label';
+    caption.textContent = label;
+    box.appendChild(value);
+    box.appendChild(caption);
+    return box;
+  }
+
+  function renderPlayers(data) {
+    data = data || {};
+    var count = Number(data.online_count) || 0;
+    var max = Number(data.max_players) || 0;
+    var online = data.online || [];
+    $('players-crumb').textContent = count + ' 人在线'
+      + (online.length ? ' · ' + online.join('、') : '');
+    var box = $('players-online');
+    box.textContent = '';
+    var head = document.createElement('span');
+    head.textContent = '在线 ' + count + (max ? ' / ' + max : '') + ' 人';
+    box.appendChild(head);
+    var sub = document.createElement('span');
+    sub.className = 'po-sub';
+    sub.textContent = online.length
+      ? ('在线玩家：' + online.join('、'))
+      : '当前没有玩家在线（来源：' + (data.online_source || '日志') + '）';
+    box.appendChild(sub);
+
+    var list = $('players-list');
+    list.innerHTML = '';
+    var rows = data.players || [];
+    if (!rows.length) {
+      var empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = data.stats_dir
+        ? '存档里还没有统计数据。玩家上线玩过之后，服务端会写 stats JSON。'
+        : '没找到 world/stats 目录。玩家上线玩过之后，或把完整存档传进来，就能看到统计数据。';
+      list.appendChild(empty);
+    }
+    rows.forEach(function (row) {
+      var card = document.createElement('div');
+      card.className = 'player-card' + (row.online ? ' online' : '');
+      var head2 = document.createElement('div');
+      head2.className = 'player-head';
+      var name = document.createElement('span');
+      name.className = 'player-name';
+      name.textContent = (row.name || '玩家') + (row.online ? ' · 在线' : '');
+      var uuid = document.createElement('span');
+      uuid.className = 'player-uuid';
+      uuid.textContent = String(row.uuid || '').replace(/-/g, '').slice(0, 8);
+      head2.appendChild(name);
+      head2.appendChild(uuid);
+      card.appendChild(head2);
+
+      var grid = document.createElement('div');
+      grid.className = 'player-grid';
+      grid.appendChild(playerStat(row.play_text || '—', '在线时长'));
+      grid.appendChild(playerStat(fmtNum(row.deaths), '死亡'));
+      grid.appendChild(playerStat(fmtNum(row.mob_kills), '击杀生物'));
+      grid.appendChild(playerStat(fmtNum(row.kills), '击杀玩家'));
+      grid.appendChild(playerStat(fmtNum(row.mined), '挖掘方块'));
+      grid.appendChild(playerStat(fmtNum(row.placed), '放置方块'));
+      grid.appendChild(playerStat(fmtNum(row.distance_km) + ' km', '行走距离'));
+      grid.appendChild(playerStat(fmtNum(row.jumps), '跳跃'));
+      card.appendChild(grid);
+      list.appendChild(card);
+    });
+    $('players-updated').textContent = '刷新于 ' + new Date().toLocaleTimeString('zh-CN');
+  }
+
   /* ---------------- 0.5.4：手动备份与回档 ---------------- */
 
   var backupsState = { id: '', name: '', timer: null, polling: false };
@@ -4386,6 +4517,9 @@
     bindTunnelSettings();
     // 0.5.4：备份与回档抽屉
     $('backups-close').onclick = closeBackups;
+    // 0.6.6：玩家概览
+    $('players-close').onclick = closePlayers;
+    $('players-refresh').onclick = loadPlayers;
     $('backups-refresh').onclick = function () {
       loadBackups().catch(function (error) {
         toast(error.message, true);

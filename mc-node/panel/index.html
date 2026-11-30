@@ -466,6 +466,26 @@
   </div>
 </div>
 
+<!-- 0.6.6：玩家概览（在线人数 + 存档统计） -->
+<div id="players" class="drawer hidden">
+  <div class="drawer-head">
+    <div class="drawer-title">
+      <strong id="players-title">玩家</strong>
+      <span id="players-crumb" class="crumb">未加载</span>
+    </div>
+    <div class="drawer-actions">
+      <button id="players-refresh" class="primary" type="button">刷新</button>
+      <button id="players-close" class="ghost" type="button">关闭</button>
+    </div>
+  </div>
+  <div class="drawer-body">
+    <div id="players-online" class="players-online">读取中…</div>
+    <div id="players-note" class="white-note"></div>
+    <div id="players-list" class="players-list"></div>
+    <div id="players-updated" class="muted players-updated"></div>
+  </div>
+</div>
+
 <!-- 0.3.0：Horizon 服务端 Mod 抽屉（.hmod 放 horizon-mods 目录，开关写 horizon-mods.txt） -->
 <div id="mods" class="drawer hidden">
   <div class="drawer-head">

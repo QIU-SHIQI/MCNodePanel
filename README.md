@@ -23,13 +23,13 @@ APK 不含任何 Mojang 代码与资源，需要你自己合法准备 26.3 游�
 
 | 项目 | 值 |
 |---|---|
-| 文件 | `mc-node-0.6.5.apk` |
-| 版本 | 0.6.5（versionCode 37） |
-| 大小 | 512,371,623 字节（约 489 MiB，含内置 frpc） |
-| SHA-256 | `f5ee2ac93be7ebd5b126899678b1543aac90a18a358d8e73eeec73dbcf21cecb` |
+| 文件 | `mc-node-0.6.6.apk` |
+| 版本 | 0.6.6（versionCode 38） |
+| 大小 | 512,392,103 字节（约 489 MiB，含内置 frpc） |
+| SHA-256 | `0dee157986921c1c234f430d5fa20e09959acf9d34ef4fd88c64566d9dbd1a79` |
 | 最低系统 | Android 8.0（API 26），arm64-v8a |
 
-安装前请核对哈希：`sha256sum mc-node-0.6.5.apk`。这是自签名构建，与历史版本同签名，可直接覆盖升级。
+安装前请核对哈希：`sha256sum mc-node-0.6.6.apk`。这是自签名构建，与历史版本同签名，可直接覆盖升级。
 
 ### 版本命名规则
 
@@ -1422,6 +1422,41 @@ hardcore=true
 面板的实例元数据仍记 `hardcore`，方便识别这是极限模式的实例。
 
 > 版本 `0.6.5` / `versionCode 37`；仍未上真机验证。
+
+## 六·二十七、0.6.6：玩家概览（在线人数 + 在线时长 / 死亡次数）
+
+实例卡片「管理与文件」里多了一个 **玩家** 按钮，打开抽屉看两件事：
+
+### 在线人数
+
+- 从服务端日志里的加入/离开事件重放当前在线名单，显示 `在线 N / 上限 M` 和玩家名，
+  每 5 秒自动刷新；实例停止后在线数归零，不会把上次运行的残留状态继续显示成在线。
+- 只认典型文案（`joined the game` / `left the game` / `joined the server` / `kicked` 等），
+  尽量不把聊天内容误判成上线。
+- 还没产生 stats 的新玩家照样出现在在线名单里（单列一栏）。
+
+### 玩家数据
+
+直接读存档里的 `world/stats/<uuid>.json`，不装 Mod、不改服务端：
+
+| 指标 | 来源 |
+|---|---|
+| 在线时长 | `minecraft:play_time`（tick ÷ 20），自动换算成「X 天 Y 小时」 |
+| 死亡次数 | `minecraft:deaths` |
+| 击杀生物 / 击杀玩家 | `minecraft:mob_kills` + `minecraft:killed` / `minecraft:player_kills` |
+| 挖掘 / 放置 / 合成方块 | `minecraft:mined` / `placed` / `crafted` 分类求和 |
+| 行走距离 | `walk_one_cm` + `sprint_one_cm` + `crouch_one_cm` + `swim_one_cm` + `fly_one_cm`，换算 km |
+| 跳跃 | `minecraft:jump` |
+
+玩家名从 `usercache.json`、`whitelist.json`、`ops.json`、`banned-players.json` 里按 UUID 匹配，
+都没有就显示 UUID 前 8 位。世界目录按 `server.properties` 的 `level-name` 找，找不到再退回 `world`。
+
+**局限**： stats 是服务端写盘才更新的，玩家刚下线时数字可能还差最后一次写盘；
+日志只回看尾部 4 MB，单个 stats 文件上限 4 MB，最多展示 200 名玩家。
+
+接口：`GET /api/instances/<id>/players`。
+
+> 版本 `0.6.6` / `versionCode 38`；仍未上真机验证。
 
 ## 九、许可证
 

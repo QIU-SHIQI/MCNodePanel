@@ -2257,3 +2257,82 @@ button:disabled {
   color: var(--muted);
   padding: 10px 2px;
 }
+
+/* 0.6.6：玩家概览 */
+.players-online {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-soft);
+  padding: 14px 16px;
+  margin: 10px 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.players-online .po-sub {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.players-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+.player-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-soft);
+  padding: 12px 14px;
+}
+.player-card.online {
+  border-color: var(--brand);
+}
+.player-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.player-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.player-uuid {
+  font-size: 11px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.player-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 8px;
+}
+.player-stat {
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 7px 8px;
+  text-align: center;
+}
+.player-stat .ps-num {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+}
+.player-stat .ps-label {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.players-updated {
+  font-size: 11px;
+  text-align: right;
+  margin-top: 10px;
+}
