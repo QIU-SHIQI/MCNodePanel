@@ -43,6 +43,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -149,6 +150,8 @@ fun NodeApp() {
     val themeMode = remember { mutableStateOf(0) } // 0 浅色 1 深色 2 跟随系统
     val baseUrl = remember { mutableStateOf(NodeApi.base) }
     val lanIp = remember { mutableStateOf<String?>(null) }
+    // true = 地址自动跟随当前网络；手动指定后暂停跟随，设置页可恢复自动。
+    val autoAddress = remember { mutableStateOf(true) }
     val bootLog = remember { mutableStateOf("正在准备 Java 服务端…") }
     val bootDone = remember { mutableStateOf(false) }
     val createOpen = remember { mutableStateOf(false) }
@@ -268,10 +271,12 @@ fun NodeApp() {
     }
 
     LaunchedEffect(Unit) {
-        val ip = withContext(Dispatchers.IO) { LanAddress.detect() }
+        val ip = withContext(Dispatchers.IO) { LanAddress.detect(context) }
         lanIp.value = ip
-        NodeApi.use(LanAddress.url(ip))
-        baseUrl.value = NodeApi.base
+        if (autoAddress.value) {
+            NodeApi.use(LanAddress.url(ip))
+            baseUrl.value = NodeApi.base
+        }
         scope.launch(Dispatchers.IO) {
             try {
                 NodeBootstrap.bootstrap(context) { message -> bootLog.value = message }
@@ -283,6 +288,45 @@ fun NodeApp() {
                 bootDone.value = true
             }
         }
+    }
+
+    // 网络切换（WiFi 变更 / 切流量 / 断开重连）时重新取本机 IP，自动模式下同步节点地址。
+    DisposableEffect(Unit) {
+        val stop = LanAddress.watch(context) { ip ->
+            lanIp.value = ip
+            if (autoAddress.value) {
+                val url = LanAddress.url(ip)
+                if (NodeApi.base != url) {
+                    NodeApi.use(url)
+                    baseUrl.value = NodeApi.base
+                    if (bootDone.value) refreshAll()
+                }
+            }
+        }
+        onDispose { stop() }
+    }
+
+    fun applyAutoAddress() {
+        autoAddress.value = true
+        val ip = LanAddress.detect(context)
+        lanIp.value = ip
+        NodeApi.use(LanAddress.url(ip))
+        baseUrl.value = NodeApi.base
+        refreshAll()
+        toast("已恢复自动获取：$baseUrl")
+    }
+
+    fun applyManualAddress(value: String) {
+        val trimmed = value.trim()
+        if (trimmed.isBlank()) {
+            toast("请输入节点地址")
+            return
+        }
+        autoAddress.value = false
+        NodeApi.use(trimmed)
+        baseUrl.value = NodeApi.base
+        refreshAll()
+        toast("已手动指定：$baseUrl（网络切换不再自动更新）")
     }
 
     val base = if (dark) BlueDark else BlueLight
@@ -437,14 +481,12 @@ fun NodeApp() {
                     else -> SettingsScreen(
                         baseUrl = baseUrl.value,
                         lanIp = lanIp.value,
+                        autoAddress = autoAddress.value,
                         bootLog = bootLog.value,
                         themeMode = themeMode.value,
                         onTheme = { themeMode.value = it },
-                        onBaseUrl = {
-                            NodeApi.use(it)
-                            baseUrl.value = NodeApi.base
-                            refreshAll()
-                        },
+                        onBaseUrl = ::applyManualAddress,
+                        onAutoAddress = ::applyAutoAddress,
                         reload = ::refreshAll,
                         onOpenTunnel = { tab.value = 2 },
                         onIgnoreBattery = ::ignoreBattery,

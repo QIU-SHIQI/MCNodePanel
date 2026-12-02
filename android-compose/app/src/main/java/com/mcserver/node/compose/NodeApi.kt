@@ -1,6 +1,11 @@
 package com.mcserver.node.compose
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -8,6 +13,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.concurrent.TimeUnit
 
@@ -61,9 +67,33 @@ object NodeApi {
     fun encode(value: String): String = java.net.URLEncoder.encode(value, "UTF-8")
 }
 
-/** 从网卡里挑出当前局域网 IPv4（优先 wlan0 / 192.168 段）。 */
+/**
+ * 局域网地址：从系统当前默认网络读取 IPv4，换 WiFi / 切流量后由 [watch] 推送新地址。
+ * 读不到时回退到遍历网卡（兼容部分 ROM 不提供 LinkProperties 的情况）。
+ */
 object LanAddress {
-    fun detect(): String? {
+    private fun usable(ip: String): Boolean =
+        ip.isNotBlank() && !ip.startsWith("127.") && !ip.startsWith("169.254.") && !ip.startsWith("0.")
+
+    /** 优先取系统默认网络（当前正在用的 WiFi/流量）的 IPv4。 */
+    fun detect(context: Context? = null): String? {
+        if (context != null) {
+            val ip = runCatching {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    ?: return@runCatching null
+                val network: Network = cm.activeNetwork ?: return@runCatching null
+                val props: LinkProperties = cm.getLinkProperties(network) ?: return@runCatching null
+                props.linkAddresses
+                    .mapNotNull { it.address as? Inet4Address }
+                    .mapNotNull { it.hostAddress }
+                    .firstOrNull(::usable)
+            }.getOrNull()
+            if (!ip.isNullOrBlank()) return ip
+        }
+        return detectFromInterfaces()
+    }
+
+    private fun detectFromInterfaces(): String? {
         val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return null
         val candidates = mutableListOf<Pair<String, String>>()
         while (interfaces.hasMoreElements()) {
@@ -72,10 +102,9 @@ object LanAddress {
             val addresses = nic.inetAddresses ?: continue
             while (addresses.hasMoreElements()) {
                 val address = addresses.nextElement()
-                if (address !is java.net.Inet4Address || address.isLoopbackAddress || address.isLinkLocalAddress) continue
+                if (address !is Inet4Address || address.isLoopbackAddress || address.isLinkLocalAddress) continue
                 val ip = address.hostAddress ?: continue
-                if (ip.startsWith("169.254.")) continue
-                candidates += nic.name to ip
+                if (usable(ip)) candidates += nic.name to ip
             }
         }
         return candidates.firstOrNull { it.first.contains("wlan", true) && it.second.startsWith("192.168.") }?.second
@@ -88,6 +117,26 @@ object LanAddress {
     fun url(ip: String?, port: Int = NodeApi.DEFAULT_PORT): String =
         if (ip.isNullOrBlank()) "http://127.0.0.1:$port" else "http://$ip:$port"
 
-    @Suppress("unused")
-    fun deviceIp(@Suppress("UNUSED_PARAMETER") context: Context): String? = detect()
+    /**
+     * 监听默认网络变化（连接、IP 变更、断开），回调切到主线程。
+     * 返回的闭包用于取消注册，避免 Activity 销毁后泄漏。
+     */
+    fun watch(context: Context, onChange: (String?) -> Unit): () -> Unit {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return { }
+        val handler = Handler(Looper.getMainLooper())
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            private fun emit() {
+                val ip = detect(context)
+                handler.post { onChange(ip) }
+            }
+            override fun onAvailable(network: Network) = emit()
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = emit()
+            override fun onLost(network: Network) = emit()
+        }
+        runCatching { cm.registerDefaultNetworkCallback(callback, handler) }
+        return { runCatching { cm.unregisterNetworkCallback(callback) } }
+    }
+
+    fun deviceIp(context: Context): String? = detect(context)
 }

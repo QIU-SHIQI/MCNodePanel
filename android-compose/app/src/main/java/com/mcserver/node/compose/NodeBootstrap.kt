@@ -81,6 +81,8 @@ object NodeBootstrap {
             android.os.Environment.getExternalStorageDirectory(),
             java.io.File("/storage/emulated/0/MCNode")
         )
+        // 0.9.8：先把 Context 交给下载桥，搭建/下载期间持有唤醒锁，息屏不再卡住。
+        NetBridge.attach(context.applicationContext)
         val bridgePort = NetBridge.start(context.filesDir, *sharedRoots)
         val builder = ProcessBuilder(nodeBin.absolutePath, "serve", "--dir", dataDir.absolutePath)
         builder.directory(base)

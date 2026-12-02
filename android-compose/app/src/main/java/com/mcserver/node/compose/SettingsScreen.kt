@@ -34,10 +34,12 @@ import org.json.JSONObject
 fun SettingsScreen(
     baseUrl: String,
     lanIp: String?,
+    autoAddress: Boolean,
     bootLog: String,
     themeMode: Int,
     onTheme: (Int) -> Unit,
     onBaseUrl: (String) -> Unit,
+    onAutoAddress: () -> Unit,
     reload: () -> Unit,
     onOpenTunnel: () -> Unit,
     onIgnoreBattery: () -> Unit,
@@ -300,17 +302,29 @@ fun SettingsScreen(
             Text("本机局域网 IP：${lanIp ?: "未检测到（可能未连接 WiFi）"}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                if (autoAddress) "地址模式：自动跟随网络（切换 WiFi / 流量会自动更新）"
+                else "地址模式：手动指定（切换网络不会更新）",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (autoAddress) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.error
+            )
             Button(onClick = {
                 clipboard.setText(AnnotatedString(baseUrl))
                 toast("已复制 $baseUrl")
             }, Modifier.fillMaxWidth()) { Text("复制局域网地址") }
+            if (!autoAddress) {
+                Button(onClick = onAutoAddress, Modifier.fillMaxWidth()) {
+                    Text("恢复自动获取")
+                }
+            }
             OutlinedTextField(custom.value, { custom.value = it },
                 label = { Text("手动指定节点地址，如 http://192.168.1.5:8081") },
                 singleLine = true, modifier = Modifier.fillMaxWidth())
             Button(onClick = { onBaseUrl(custom.value.trim()) }, Modifier.fillMaxWidth()) {
                 Text("应用节点地址")
             }
-            Text("节点已监听 0.0.0.0:8081，同一网络下的设备都可以打开这个地址。",
+            Text("节点已监听 0.0.0.0:8081，同一网络下的设备都可以打开这个地址。切换网络后请复制新地址给其它设备。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -329,7 +343,7 @@ fun SettingsScreen(
             Button(onClick = reload, Modifier.fillMaxWidth()) { Text("刷新数据") }
         }
 
-        Text("MC Node Panel · Compose 原生版 0.9.6", style = MaterialTheme.typography.labelSmall,
+        Text("MC Node Panel · Compose 原生版 1.0.0", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     }

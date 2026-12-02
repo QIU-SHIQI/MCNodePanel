@@ -4616,15 +4616,22 @@
     }
   }
 
-  /** 0.9.6：按域名把 frpc 日志里的「域名:端口」匹配到具体隧道。 */
+  /** 按端口把 frpc 日志里的「域名:端口」匹配到具体隧道，域名优先于纯 IP。 */
   function tunnelPublicAddress(item) {
     var list = (tunnelLast.addresses && tunnelLast.addresses.length)
       ? tunnelLast.addresses : (tunnelLast.address ? [tunnelLast.address] : []);
     var remote = ((item && item.remote) || '').trim();
-    if (remote) {
-      for (var i = 0; i < list.length; i++) {
-        if (list[i].indexOf(remote) === 0) { return list[i]; }
-      }
+    // remote 是樱花 API 返回的纯端口（如 49659）；兼容「域名:端口」写法。
+    var port = remote.indexOf(':') >= 0 ? remote.split(':').pop() : remote;
+    if (port) {
+      function addrPort(addr) { var p = addr.lastIndexOf(':'); return p >= 0 ? addr.slice(p + 1) : ''; }
+      function isIp(host) { return /^\d{1,3}(\.\d{1,3}){3}$/.test(host); }
+      var matched = list.filter(function (addr) { return addrPort(addr) === port; });
+      var domain = matched.filter(function (addr) {
+        return !isIp(addr.slice(0, addr.lastIndexOf(':')));
+      });
+      if (domain.length) { return domain[0]; }
+      if (matched.length) { return matched[0]; }
     }
     return remote || list[0] || '';
   }

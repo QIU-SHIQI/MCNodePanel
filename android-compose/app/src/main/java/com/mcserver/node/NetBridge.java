@@ -1,5 +1,8 @@
 package com.mcserver.node;
 
+import android.content.Context;
+import android.os.PowerManager;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -48,7 +51,62 @@ public final class NetBridge {
     private static final java.util.List<File> allowedRoots = new java.util.ArrayList<>();
     private static final ExecutorService POOL = Executors.newCachedThreadPool();
 
+    /** 0.9.8：搭建/下载期间的唤醒锁，避免息屏后 Doze 冻结下载桥导致进度卡住。 */
+    private static PowerManager.WakeLock wakeLock;
+    private static final Object WAKE_GUARD = new Object();
+    private static int wakeRefs = 0;
+    private static final long WAKE_TIMEOUT_MS = 30 * 60 * 1000L; // 30 分钟兜底，防止异常时永久持锁
+
     private NetBridge() {
+    }
+
+    /** 注入 Context 以取得唤醒锁；无 Context 时下载桥仍可用，只是不保活。 */
+    public static synchronized void attach(Context context) {
+        if (wakeLock != null || context == null) {
+            return;
+        }
+        try {
+            PowerManager pm = (PowerManager) context.getApplicationContext()
+                .getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mcnode:setup-download");
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 持锁计数 +1；带超时兜底，节点异常退出也能在 30 分钟后自动释放。 */
+    private static void wakeAcquire() {
+        synchronized (WAKE_GUARD) {
+            PowerManager.WakeLock lock = wakeLock;
+            if (lock == null) {
+                return;
+            }
+            try {
+                if (!lock.isHeld()) {
+                    lock.acquire(WAKE_TIMEOUT_MS);
+                }
+                wakeRefs++;
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** 持锁计数 -1，归零时释放。 */
+    private static void wakeRelease() {
+        synchronized (WAKE_GUARD) {
+            PowerManager.WakeLock lock = wakeLock;
+            if (lock == null || wakeRefs <= 0) {
+                return;
+            }
+            try {
+                wakeRefs--;
+                if (wakeRefs == 0 && lock.isHeld()) {
+                    lock.release();
+                }
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     /** 幂等启动；返回实际端口，失败返回 0。 */
@@ -115,11 +173,20 @@ public final class NetBridge {
             String[] parts = requestLine.split(" ");
             String target = parts.length > 1 ? parts[1] : "/";
             OutputStream out = s.getOutputStream();
+            // 0.9.8：下载类请求进来就短暂持锁，单个大文件下载期间 CPU 不被冻结。
+            boolean needWake = target.startsWith("/fetch") || target.startsWith("/json");
+            if (needWake) {
+                wakeAcquire();
+            }
             try {
                 dispatch(out, target);
             } catch (Exception error) {
                 respond(out, 500, "application/json; charset=utf-8",
                         jsonError(error.toString()).getBytes("UTF-8"));
+            } finally {
+                if (needWake) {
+                    wakeRelease();
+                }
             }
             out.flush();
         } catch (Exception ignored) {
@@ -141,6 +208,21 @@ public final class NetBridge {
                 } catch (Exception ignored) {
                 }
             }
+        }
+
+        // 0.9.8：节点在线搭建开始/结束时调用，全程持 PARTIAL_WAKE_LOCK，
+        // 息屏也能继续下载依赖与 server.jar，进度不再停在半路。
+        if ("/wake".equals(path)) {
+            boolean on = !"0".equals(query.get("on"));
+            if (on) {
+                wakeAcquire();
+            } else {
+                wakeRelease();
+            }
+            String body = "{\"ok\":true,\"held\":" + (wakeLock != null && wakeLock.isHeld())
+                + ",\"refs\":" + wakeRefs + "}";
+            respond(out, 200, "application/json; charset=utf-8", body.getBytes("UTF-8"));
+            return;
         }
 
         if ("/ping".equals(path)) {

@@ -8,18 +8,42 @@ android {
     namespace = "com.mcserver.node.compose"
     compileSdk = 35
 
+    // 必须与已发布版本 0.9.6 使用同一签名证书（默认 debug 密钥，SHA-256 609d7d45…），
+    // 否则手机上覆盖安装会报「签名冲突」。assembleDebug 产物直接可安装，无需 apksigner 重签。
+    // 用 Android 默认 debug.keystore：与历史发布包一致，且换机/干净源码都能自动生成。
+    val nodeKeystore = file("${System.getProperty("user.home")}/.android/debug.keystore")
+    val hasNodeKeystore = nodeKeystore.exists()
+    signingConfigs {
+        if (hasNodeKeystore) {
+            create("node") {
+                storeFile = nodeKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     defaultConfig {
         applicationId = "com.mcserver.node.compose"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
-        versionName = "0.9.6"
+        versionCode = 26
+        versionName = "1.0.0"
     }
 
     buildTypes {
+        debug {
+            if (hasNodeKeystore) {
+                signingConfig = signingConfigs.getByName("node")
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (hasNodeKeystore) {
+                signingConfig = signingConfigs.getByName("node")
+            }
         }
     }
 

@@ -2,7 +2,7 @@
 
 在 Android 手机上运行的 Minecraft 服务端节点面板：一个 APK 同时提供 **Jetpack Compose 手机原生界面** 和 **浏览器面板**，支持 Fabric / Paper / Purpur / Vanilla 等 Java 服务端在线搭建，以及 Horizon / Pumpkin Rust 引擎、多实例管理、模组下载与樱花内网穿透。
 
-当前发布版本：**0.9.6**（versionCode 22）。
+当前发布版本：**1.0.0**（versionCode 26）。
 
 ## 下载
 
@@ -10,10 +10,10 @@
 
 | 项目 | 值 |
 |---|---|
-| 文件 | `mc-node-0.9.6.apk` |
-| 版本 | 0.9.6（versionCode 22） |
-| 大小 | 284,374,963 字节（约 271 MiB） |
-| SHA-256 | `2a8588cf2a20cc97a042f8725c0ad1b193db7d744dfab5701d42af8515cd28d7` |
+| 文件 | `mc-node-1.0.0.apk` |
+| 版本 | 1.0.0（versionCode 26） |
+| 大小 | 284,381,399 字节（约 271 MiB） |
+| SHA-256 | `53506fc81aada0ec1ce940ff1d7d82cd7a23917cd59c6b8aa93bd0e3766242d8` |
 | 包名 | `com.mcserver.node.compose` |
 | 最低系统 | Android 8.0（API 26），arm64-v8a |
 
@@ -26,7 +26,10 @@
 ├─ android-compose/       发布版主体：Jetpack Compose 原生 UI + NetBridge
 │  └─ app/src/main/
 │     ├─ java/com/mcserver/node/compose/   首页/服务器/隧道/模组/设置等页面
-│     └─ java/com/mcserver/node/NetBridge.java
+│     ├─ java/com/mcserver/node/NetBridge.java
+│     ├─ res/                        图标与主题资源
+│     ├─ assets/                     构建脚本生成（JRE / Fabric Installer / Horizon 资源）
+│     └─ jniLibs/arm64-v8a/          构建脚本生成（libmcnode.so / frpc / Horizon 等）
 ├─ mc-node/               Rust 节点守护进程与 HTTP API
 │  ├─ src/                API、实例管理、搭建、穿透、文件、备份等
 │  └─ panel/              浏览器面板 index.html / app.js / panel.css
@@ -45,15 +48,40 @@
 - 多实例：新建、启停、重启、删除、控制台、文件管理、备份回档、配置同步。
 - 在线搭建：自动选择游戏与 Java 版本，支持 Fabric / Paper / Purpur / Vanilla，断点续传与校验。
 - 模组下载：Modrinth 风格卡片，按版本筛选并直接安装到目标实例。
-- 樱花内网穿透：TCP / UDP 隧道，普通 / 青铜 / 白银节点分档，支持局域网地址、多隧道公网地址与一键复制。
+- 樱花内网穿透：TCP / UDP 隧道，普通 / 青铜 / 白银节点分档，支持局域网地址、多隧道公网地址与一键复制域名地址。
 - 主题：浅色 / 深色 / 跟随系统，主色、面板与卡片背景及透明度可调。
-- 手机原生：下拉刷新、前台保活、电池优化豁免、动态权限与共享存储适配。
+- 手机原生：下拉刷新、前台保活、电池优化豁免、Wi-Fi/移动网络切换自动更新局域网地址、动态权限与共享存储适配。
 
-## 构建
+## 从 GitHub 下载后修改 / 构建
+
+```bash
+git clone https://github.com/QIU-SHIQI/MCNodePanel.git
+cd MCNodePanel
+```
+
+仓库只保存源码，不保存 JRE、Fabric Installer、Horizon 资源包、frpc 与已编译 `.so` / APK（体积与许可原因）。这些二进制资源由 `packaging/build_node_apk_local.py` 在本机准备：
+
+1. 本机工具链：Android SDK Platform 35 / Build-Tools 35.0.0、JDK 17、Gradle 8.7、Rust + `aarch64-linux-android` target、NDK clang。本机脚本默认从项目同级目录的 `.toolchain/` 读取这些工具，克隆后按需修改 `packaging/build_node_apk_local.py` 顶部的 `WORKSPACE` / `SDK` / `JDK` 路径，或用环境变量指向自己的 SDK/NDK。
+2. 准备资源：从 [Releases](https://github.com/QIU-SHIQI/MCNodePanel/releases) 下载对应版本的资源包，或按 `packaging/build_jre_zip_multi.py`、`packaging/build_node_apk_local.py` 生成 JRE / Fabric Installer / Horizon / frpc。`fabric-installer.jar` 缺失时脚本会从 Fabric 官方 Maven 下载并校验 SHA-256。
+3. 构建节点与面板（面板由 `include_str!` 编进 ELF，**改了 panel 必须重新编译**）：
+
+   ```bash
+   cd mc-server-android
+   python packaging/build_node_apk_local.py
+   cp build-local/lib/arm64-v8a/libmcnode.so ../android-compose/app/src/main/jniLibs/arm64-v8a/
+   ```
+
+4. 构建 Compose 发布包：
+
+   ```bash
+   cd ../android-compose
+   ../gradle-8.7/bin/gradle assembleDebug --offline
+   # 产物：app/build/outputs/apk/debug/app-debug.apk
+   ```
+
+**签名必须保持一致**：`android-compose/app/build.gradle.kts` 使用用户目录下的 `~/.android/debug.keystore`（证书 SHA-256 `609d7d45…920c`），与已发布版本一致，这样 `assembleDebug` 产物可直接覆盖安装。**不要改成仓库里曾经出现过的 `universal.jks`（`9b2fd7c5…`）**，那套证书会导致「签名冲突 / 应用未安装」。
 
 完整步骤见 [docs/BUILD.md](docs/BUILD.md)，架构说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
-
-> 出于体积与许可原因，仓库不提交 JRE、Fabric Installer、Horizon 资源包、frpc 与已编译 `.so` / APK。构建脚本会在本机准备这些二进制资源；`packaging/build_node_apk_local.py` 会在缺少 Fabric Installer 时从 Fabric 官方 Maven 下载并校验。
 
 ## 版本规则
 

@@ -233,7 +233,10 @@ pub fn start_core(dir: PathBuf, core: String, game: String, root: PathBuf) -> Re
     }
     let thread_task = Arc::clone(&task);
     std::thread::spawn(move || {
+        // 0.9.8：搭建全程持有唤醒锁，息屏也不冻结下载；结束必定释放（含失败路径）。
+        net::wake_on();
         let result = run_core_setup(&thread_task, &dir, &core, &game);
+        net::wake_off();
         if let Ok(mut guard) = thread_task.lock() {
             match result {
                 Ok(()) => {
@@ -417,6 +420,8 @@ pub fn start(
 
     let thread_task = Arc::clone(&task);
     std::thread::spawn(move || {
+        // 0.9.8：搭建全程持有唤醒锁，息屏也不冻结下载；结束必定释放（含失败路径）。
+        net::wake_on();
         let result = run_setup(
             &thread_task,
             &dir,
@@ -428,6 +433,7 @@ pub fn start(
             &native_lib_dir,
             xmx_mb,
         );
+        net::wake_off();
         if let Ok(mut guard) = thread_task.lock() {
             match result {
                 Ok(()) => {

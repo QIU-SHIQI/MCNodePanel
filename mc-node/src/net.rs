@@ -97,6 +97,20 @@ pub fn bridge_get(path_and_query: &str, timeout: Duration) -> Result<(u16, Strin
     Ok((status, body))
 }
 
+/// 0.9.8：通知 App 下载桥在搭建期间持有/释放唤醒锁。
+/// 失败只记录、不影响搭建本身（旧版 App 没有 /wake 端点时会 404）。
+pub fn wake_on() {
+    if let Err(error) = bridge_get("/wake?on=1", Duration::from_secs(5)) {
+        eprintln!("[mc-node/net] 申请唤醒锁失败：{error}");
+    }
+}
+
+pub fn wake_off() {
+    if let Err(error) = bridge_get("/wake?on=0", Duration::from_secs(5)) {
+        eprintln!("[mc-node/net] 释放唤醒锁失败：{error}");
+    }
+}
+
 /// 桥是否在线 + 设备是否真的能访问外网（面板显示用）。
 pub fn probe() -> Json {
     match bridge_get("/ping", Duration::from_secs(6)) {

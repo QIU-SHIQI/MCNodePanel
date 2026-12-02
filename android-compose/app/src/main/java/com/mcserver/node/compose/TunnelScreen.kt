@@ -58,6 +58,23 @@ import org.json.JSONObject
 private data class TunnelRow(val id: String, val name: String, val note: String, val enabled: Boolean, val remote: String = "")
 
 /**
+ * 隧道「复制地址」：按端口把 frpc 日志里的公网地址匹配到具体隧道，优先域名形式。
+ * remote 是樱花 API 返回的纯端口（如 49659），addresses 形如 frp-net.com:49659 / 43.226.61.35:49659。
+ * 匹配端口而非前缀（旧逻辑 startsWith(纯端口) 永远失败）。域名优先于纯 IP。
+ */
+private fun matchTunnelAddress(remote: String, addresses: List<String>): String {
+    val port = remote.trim().substringAfterLast(':', "").ifBlank { remote.trim() }
+    if (port.isBlank()) return addresses.firstOrNull().orEmpty()
+    fun addrPort(addr: String) = addr.substringAfterLast(':', "")
+    val matched = addresses.filter { addrPort(it) == port }
+    // 域名优先：host 不是纯 IP（含字母或短横线）的排在前面
+    fun isIp(host: String) = host.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))
+    val best = matched.firstOrNull { !isIp(it.substringBeforeLast(':')) }
+        ?: matched.firstOrNull()
+    return best ?: remote.trim()
+}
+
+/**
  * 节点。allowCreate 为 false 的节点不能建隧道（未实名 / 已下线），
  * 列表里只展示能建的，避免用户白点。
  */
@@ -378,9 +395,7 @@ fun TunnelScreen(toast: (String) -> Unit) {
                                 }
                             })
                             TextButton(onClick = {
-                                val remote = tunnel.remote.trim()
-                                val addr = addresses.firstOrNull { remote.isNotBlank() && it.startsWith(remote) }
-                                    ?: remote.ifBlank { addresses.firstOrNull().orEmpty() }
+                                val addr = matchTunnelAddress(tunnel.remote, addresses)
                                 if (addr.isBlank()) {
                                     toast("这条隧道还没有公网地址")
                                 } else {

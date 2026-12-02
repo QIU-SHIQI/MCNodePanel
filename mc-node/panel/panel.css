@@ -351,6 +351,7 @@ button.ghost {
 
 input[type="text"],
 input[type="number"],
+input[type="search"],
 select,
 textarea {
   font: inherit;
@@ -3065,9 +3066,18 @@ body.tunnel-open main {
 
 .md-search {
   display: grid;
-  grid-template-columns: 1fr 140px 1fr auto;
+  grid-template-columns: minmax(0, 1fr) 132px minmax(0, 1fr) 84px;
   gap: 8px;
   align-items: center;
+}
+
+/* 四个控件等高同框，避免按钮 padding 比输入框小 1px 造成参差 */
+.md-search > input,
+.md-search > select,
+.md-search > button {
+  height: 40px;
+  box-sizing: border-box;
+  margin: 0;
 }
 
 .md-hot {
