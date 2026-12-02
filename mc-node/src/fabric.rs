@@ -49,8 +49,21 @@ pub const FALLBACK_GAME_VERSIONS: &[&str] = &[
     "1.2.3", "1.2.2", "1.2.1", "1.1", "1.0",
 ];
 
+/// 0.9.0：Java 服务端核心统一走 JVM + jar 启动流程。
+/// fabric / paper / purpur / vanilla / spigot / quilt 都只需一个可执行 jar，
+/// 由 resolve_launch 读 MANIFEST 的 Main-Class 后启动。
+pub const JAVA_CORE_ENGINES: [&str; 6] = ["fabric", "paper", "purpur", "vanilla", "spigot", "quilt"];
+
 pub fn is_fabric(engine: &str) -> bool {
-    engine.eq_ignore_ascii_case(FABRIC_ENGINE)
+    JAVA_CORE_ENGINES
+        .iter()
+        .any(|value| engine.eq_ignore_ascii_case(value))
+}
+
+pub fn is_pure_jar_core(engine: &str) -> bool {
+    ["paper", "purpur", "vanilla", "spigot", "quilt"]
+        .iter()
+        .any(|value| engine.eq_ignore_ascii_case(value))
 }
 
 /// Fabric 官方 launcher jar 下载地址（fabricmc.net/use/server 页面同款直链）。

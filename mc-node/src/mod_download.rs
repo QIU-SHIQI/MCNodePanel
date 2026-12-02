@@ -40,10 +40,27 @@ pub fn search(request: &Request) -> Response {
                 for hit in hits {
                     let mut row = Json::obj();
                     row.set("id", Json::Str(text(hit.get("project_id"))));
+                    row.set("slug", Json::Str(text(hit.get("slug"))));
                     row.set("title", Json::Str(text(hit.get("title"))));
                     row.set("description", Json::Str(text(hit.get("description"))));
                     row.set("icon_url", Json::Str(text(hit.get("icon_url"))));
                     row.set("downloads", Json::Num(num(hit.get("downloads"))));
+                    // 0.9.4：卡片要显示作者、关注数、更新时间与标签，和 Modrinth 列表一致。
+                    row.set("author", Json::Str(text(hit.get("author"))));
+                    row.set("follows", Json::Num(num(hit.get("follows"))));
+                    row.set("updated", Json::Str(text(hit.get("date_modified"))));
+                    row.set("client_side", Json::Str(text(hit.get("client_side"))));
+                    row.set("server_side", Json::Str(text(hit.get("server_side"))));
+                    let mut categories = Vec::new();
+                    if let Some(list) = hit.get("categories").and_then(Json::as_array) {
+                        for item in list {
+                            let name = text(Some(item));
+                            if !name.is_empty() {
+                                categories.push(Json::Str(name));
+                            }
+                        }
+                    }
+                    row.set("categories", Json::Arr(categories));
                     row.set("source", Json::Str("Modrinth".into()));
                     rows.push(row);
                 }

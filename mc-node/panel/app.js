@@ -19,6 +19,9 @@
     fabricLoaded: false
   };
 
+  // 0.9.0：实例列表签名，避免每次轮询都整表重绘。
+  var statusSignature = null;
+
   function $(id) {
     return document.getElementById(id);
   }
@@ -160,6 +163,89 @@
     return ask({ title: title, message: message, danger: danger, confirmText: danger ? '删除' : '确定' });
   }
 
+  /** 停止实例统一走「强行停止」确认，避免误触踢掉在线玩家。 */
+  function confirmStop(name) {
+    return ask({
+      title: '强行停止',
+      message: '确定强行停止「' + name + '」？服务端会先收到 stop 指令，超时未退出将被强制结束进程，未保存的世界进度可能丢失。',
+      danger: true,
+      confirmText: '强行停止'
+    });
+  }
+
+  /* ---------------- 自定义背景（颜色 + 透明度） ---------------- */
+
+  var CUSTOM_THEME_KEY = 'mcnode-custom-theme';
+
+  function hexToRgba(hex, alpha) {
+    var clean = String(hex || '').replace('#', '');
+    if (clean.length === 3) {
+      clean = clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2];
+    }
+    if (clean.length !== 6) {
+      return null;
+    }
+    var r = parseInt(clean.slice(0, 2), 16);
+    var g = parseInt(clean.slice(2, 4), 16);
+    var b = parseInt(clean.slice(4, 6), 16);
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + (alpha == null ? 1 : alpha) + ')';
+  }
+
+  function customTheme() {
+    try {
+      return JSON.parse(window.localStorage.getItem(CUSTOM_THEME_KEY) || 'null');
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function applyCustomTheme() {
+    var theme = customTheme();
+    var root = document.documentElement;
+    if (!theme) {
+      root.style.removeProperty('--bg');
+      root.style.removeProperty('--panel');
+      return;
+    }
+    if (theme.panel) {
+      root.style.setProperty('--bg', hexToRgba(theme.panel, theme.panelAlpha == null ? 1 : theme.panelAlpha));
+    }
+    if (theme.card) {
+      root.style.setProperty('--panel', hexToRgba(theme.card, theme.cardAlpha == null ? 1 : theme.cardAlpha));
+    }
+  }
+
+  function syncThemeControls() {
+    var theme = customTheme() || {};
+    var dark = document.documentElement.getAttribute('data-theme') !== 'light';
+    var panelColor = $('theme-panel-color');
+    if (!panelColor) {
+      return;
+    }
+    panelColor.value = theme.panel || (dark ? '#10141a' : '#f4f8fd');
+    $('theme-card-color').value = theme.card || (dark ? '#171d26' : '#ffffff');
+    var panelAlpha = Math.round((theme.panelAlpha == null ? 1 : theme.panelAlpha) * 100);
+    var cardAlpha = Math.round((theme.cardAlpha == null ? 1 : theme.cardAlpha) * 100);
+    $('theme-panel-alpha').value = String(panelAlpha);
+    $('theme-card-alpha').value = String(cardAlpha);
+    $('theme-panel-alpha-label').textContent = panelAlpha + '%';
+    $('theme-card-alpha-label').textContent = cardAlpha + '%';
+  }
+
+  function saveCustomTheme() {
+    var theme = {
+      panel: $('theme-panel-color').value,
+      panelAlpha: Number($('theme-panel-alpha').value) / 100,
+      card: $('theme-card-color').value,
+      cardAlpha: Number($('theme-card-alpha').value) / 100
+    };
+    try {
+      window.localStorage.setItem(CUSTOM_THEME_KEY, JSON.stringify(theme));
+    } catch (error) { /* 隐私模式下忽略 */ }
+    applyCustomTheme();
+    syncThemeControls();
+  }
+
   /* ---------------- 概览与实例列表 ---------------- */
 
   function statCard(label, value) {
@@ -176,6 +262,103 @@
     return card;
   }
 
+  function refreshTunnelBrief() {
+    api('GET', '/api/tunnel').then(function (data) {
+      var label = !data || !data.has_token
+        ? '未登录'
+        : (data.running ? '运行中' : '未运行');
+      if (label !== state.tunnelLabel) {
+        state.tunnelLabel = label;
+        if (state.status) {
+          renderStatus(state.status);
+        }
+      }
+    }).catch(function () { });
+  }
+
+  function runServerAction(item, action, source) {
+    if (source) { source.classList.add('busy'); }
+    api('POST', '/api/instances/' + encodeURIComponent(item.id) + '/' + action)
+      .then(function () {
+        toast('正在' + (ACTION_LABELS[action] || action));
+        loadStatus();
+      })
+      .catch(function (error) {
+        toast('操作失败：' + error.message, true);
+      })
+      .then(function () {
+        if (source) { source.classList.remove('busy'); }
+      });
+  }
+
+  /** 0.9.6：实例状态以后端 phase 为准；running 只作兼容回退。 */
+  function isInstanceRunning(item) {
+    return !!item && (item.phase === 'running' || item.running === true);
+  }
+
+  function simpleServerCard(item) {
+    var row = el('div', 'server-row');
+    row.dataset.phase = isInstanceRunning(item) ? 'running' : 'stopped';
+    row.onclick = function () {
+      hideAllDrawers(null);
+      openConsole(item);
+    };
+    var main = el('div', 'server-row-main');
+    var title = el('div', 'server-row-title');
+    title.appendChild(el('strong', '', item.name || item.id));
+    title.appendChild(el('span', 'server-pill' + (isInstanceRunning(item) ? ' on' : ''),
+      isInstanceRunning(item) ? '运行中' : '已停止'));
+    main.appendChild(title);
+    main.appendChild(el('div', 'server-row-meta',
+      (item.engine === 'fabric' ? 'Fabric' : (item.engine || 'Horizon'))
+      + (item.game_version ? ' ' + item.game_version : '')
+      + ' · 端口 ' + (item.game_port || '-')));
+    row.appendChild(main);
+
+    // 0.9.7：首页简洁列表也能直接启停，不用先进详情。
+    var actions = el('div', 'server-row-actions');
+    [['启动', 'start'], ['停止', 'stop'], ['重启', 'restart']].forEach(function (pair) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'act act-' + pair[1];
+      button.textContent = pair[0];
+      // 颜色固定按动作语义，可用性跟服务器状态走。
+      button.disabled = pair[1] === 'start' ? isInstanceRunning(item) : !isInstanceRunning(item);
+      button.onclick = function (event) {
+        event.stopPropagation();
+        if (pair[1] === 'stop') {
+          confirmStop(item.name || item.id).then(function (ok) {
+            if (ok) { runServerAction(item, pair[1], button); }
+          });
+          return;
+        }
+        runServerAction(item, pair[1], button);
+      };
+      actions.appendChild(button);
+    });
+    var manage = document.createElement('button');
+    manage.type = 'button';
+    manage.className = 'ghost';
+    manage.textContent = '管理';
+    manage.onclick = function (event) {
+      event.stopPropagation();
+      hideAllDrawers(null);
+      openConsole(item);
+    };
+    actions.appendChild(manage);
+    var remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'ghost danger';
+    remove.textContent = '删除';
+    remove.onclick = function (event) {
+      event.stopPropagation();
+      removeInstance(item);
+    };
+    actions.appendChild(remove);
+    row.appendChild(actions);
+    return row;
+  }
+
   function renderStatus(status) {
     state.status = status || {};
     $('version').textContent = 'v' + (state.status.version || '-');
@@ -184,20 +367,47 @@
     stats.innerHTML = '';
     stats.appendChild(statCard('实例总数', state.status.total || 0));
     stats.appendChild(statCard('运行中', state.status.running || 0));
+    // 0.9.6：首页直接显示樱花内网穿透状态，不用再点进设置看。
+    stats.appendChild(statCard('内网穿透', state.tunnelLabel || '读取中'));
     var items = state.status.instances || [];
     var list = $('instances');
-    list.innerHTML = '';
+    var full = $('servers-list');
     $('instances-count').textContent = items.length + ' 个实例';
+    if ($('servers-count')) {
+      $('servers-count').textContent = items.length + ' 个实例';
+    }
+
+    // 0.9.0：状态轮询每 3 秒一次，数据没变就不重建整棵实例 DOM，
+    // 否则内联控制台会被反复销毁/重建，切换页面明显卡顿。
+    var signature = items.map(function (item) {
+      return [item.id, item.name, item.phase, item.game_port, item.api_port].join('|');
+    }).join(',');
+    if (signature === statusSignature && list.childElementCount > 0) {
+      return;
+    }
+    statusSignature = signature;
+    list.innerHTML = '';
+    if (full) {
+      full.innerHTML = '';
+    }
 
     if (!items.length) {
       var empty = document.createElement('p');
       empty.className = 'empty';
-      empty.textContent = '还没有实例，先在上方「新建实例」里创建一个。';
+      empty.textContent = '还没有实例，去「服务器」页新建一个。';
       list.appendChild(empty);
+      if (full) {
+        var emptyFull = empty.cloneNode(true);
+        emptyFull.textContent = '还没有实例，点右上角「+ 新建服务器」创建一个。';
+        full.appendChild(emptyFull);
+      }
       return;
     }
     items.forEach(function (item) {
-      list.appendChild(instanceCard(item));
+      list.appendChild(simpleServerCard(item));
+      if (full) {
+        full.appendChild(instanceCard(item));
+      }
     });
     inlineWatch = [];
     startInlinePolling();
@@ -206,6 +416,7 @@
   function instanceCard(item) {
     var card = document.createElement('div');
     card.className = 'instance';
+    card.dataset.phase = isInstanceRunning(item) ? 'running' : 'stopped';
 
     var head = document.createElement('div');
     head.className = 'instance-head';
@@ -216,8 +427,8 @@
     head.appendChild(name);
 
     var phase = document.createElement('span');
-    phase.className = 'pill ' + (item.phase === 'running' ? 'running' : 'stopped');
-    phase.textContent = item.phase === 'running' ? '运行中' : '已停止';
+    phase.className = 'pill ' + (isInstanceRunning(item) ? 'running' : 'stopped');
+    phase.textContent = isInstanceRunning(item) ? '运行中' : '已停止';
     head.appendChild(phase);
 
     head.style.cursor = 'pointer';
@@ -248,16 +459,23 @@
       var row = document.createElement('div');
       row.className = 'action-group-row';
       buttons.forEach(function (spec) {
-        actionButton(row, spec[0], spec[1], spec[2]);
+        var btn = actionButton(row, spec[0], spec[1], spec[2]);
+        if (spec[3]) {
+          btn.disabled = spec[3] === 'start' ? isInstanceRunning(item) : !isInstanceRunning(item);
+        }
       });
       wrap.appendChild(row);
       actions.appendChild(wrap);
     }
 
     actionGroup('运行控制', [
-      ['启动', 'primary', function () { act(item.id, 'start'); }],
-      ['停止', 'ghost', function () { act(item.id, 'stop'); }],
-      ['重启', 'ghost', function () { act(item.id, 'restart'); }],
+      ['启动', 'act act-start', function (btn) { act(item.id, 'start', btn); }, 'start'],
+      ['停止', 'act act-stop', function (btn) {
+        confirmStop(item.name || item.id).then(function (ok) {
+          if (ok) { act(item.id, 'stop', btn); }
+        });
+      }, 'stop'],
+      ['重启', 'act act-restart', function (btn) { act(item.id, 'restart', btn); }, 'restart'],
       ['日志', 'ghost', function () { showLogs(item); }]
     ]);
 
@@ -661,13 +879,20 @@
     }
   }
 
-  async function act(id, action) {
+  var ACTION_LABELS = { start: '启动', stop: '停止', restart: '重启' };
+
+  async function act(id, action, source) {
+    // 只让被点的那颗按钮进入「执行中」，同页其它实例的按钮不受影响。
+    var buttons = source ? [source] : Array.prototype.slice.call(document.querySelectorAll('.act-' + action));
+    buttons.forEach(function (btn) { btn.classList.add('busy'); });
     try {
       await api('POST', '/api/instances/' + encodeURIComponent(id) + '/' + action);
-      toast('已' + action + '实例');
+      toast('正在' + (ACTION_LABELS[action] || action));
       await loadStatus();
     } catch (error) {
       toast(error.message, true);
+    } finally {
+      buttons.forEach(function (btn) { btn.classList.remove('busy'); });
     }
   }
 
@@ -757,6 +982,40 @@
     }
   }
 
+  var MOD_LOADERS = {
+    fabric: 'Fabric', forge: 'Forge', neoforge: 'NeoForge',
+    quilt: 'Quilt', liteloader: 'LiteLoader', rift: 'Rift'
+  };
+
+  function compactNum(value) {
+    var n = Number(value) || 0;
+    if (n >= 1e8) return (n / 1e8).toFixed(2).replace(/\.?0+$/, '') + '亿';
+    if (n >= 1e4) return (n / 1e4).toFixed(2).replace(/\.?0+$/, '') + '万';
+    return n.toLocaleString();
+  }
+
+  function timeAgo(iso) {
+    var stamp = Date.parse(iso || '');
+    if (!stamp) return '';
+    var diff = Math.max(0, (Date.now() - stamp) / 1000);
+    if (diff < 3600) return Math.max(1, Math.round(diff / 60)) + ' 分钟前';
+    if (diff < 86400) return Math.round(diff / 3600) + ' 小时前';
+    if (diff < 86400 * 30) return Math.round(diff / 86400) + ' 天前';
+    if (diff < 86400 * 365) return Math.round(diff / (86400 * 30)) + ' 个月前';
+    return Math.round(diff / (86400 * 365)) + ' 年前';
+  }
+
+  function modEnvLabel(entry) {
+    var client = entry.client_side || '';
+    var server = entry.server_side || '';
+    var hasClient = client && client !== 'unsupported';
+    var hasServer = server && server !== 'unsupported';
+    if (hasClient && hasServer) return 'Client or server';
+    if (hasClient) return 'Client';
+    if (hasServer) return 'Server';
+    return '';
+  }
+
   function renderModResults(data) {
     var host = $('md-results');
     host.innerHTML = '';
@@ -767,19 +1026,62 @@
       return;
     }
     mods.forEach(function (entry) {
-      var row = el('div', 'mod-row');
-      var info = el('div', 'mod-info');
-      info.appendChild(el('strong', '', entry.title || entry.id));
-      info.appendChild(el('span', 'muted', entry.description || ''));
-      info.appendChild(el('span', 'mod-meta', (entry.source || 'Modrinth')
-        + ' · 下载 ' + (Number(entry.downloads) || 0).toLocaleString()));
-      row.appendChild(info);
-      var action = el('span', 'file-actions');
-      actionButton(action, '安装', 'primary', function () {
+      var card = el('div', 'mod-card');
+
+      var icon = document.createElement('img');
+      icon.className = 'mod-icon';
+      icon.alt = '';
+      icon.loading = 'lazy';
+      if (entry.icon_url) {
+        icon.src = entry.icon_url;
+        icon.onerror = function () { this.style.visibility = 'hidden'; };
+      } else {
+        icon.style.visibility = 'hidden';
+      }
+      card.appendChild(icon);
+
+      var main = el('div', 'mod-main');
+      var name = el('div', 'mod-name');
+      name.appendChild(el('strong', '', entry.title || entry.id));
+      if (entry.author) {
+        name.appendChild(el('span', 'mod-author', 'by ' + entry.author));
+      }
+      main.appendChild(name);
+      main.appendChild(el('div', 'mod-desc', entry.description || ''));
+
+      var tags = el('div', 'mod-tags');
+      var env = modEnvLabel(entry);
+      if (env) tags.appendChild(el('span', 'mod-chip', env));
+      var loaders = [];
+      (entry.categories || []).forEach(function (raw) {
+        var key = String(raw).toLowerCase();
+        if (MOD_LOADERS[key]) {
+          loaders.push(MOD_LOADERS[key]);
+        } else if (tags.children.length < 5) {
+          tags.appendChild(el('span', 'mod-chip', String(raw)));
+        }
+      });
+      loaders.forEach(function (label) {
+        tags.appendChild(el('span', 'mod-chip mod-chip-loader', label));
+      });
+      main.appendChild(tags);
+      card.appendChild(main);
+
+      var side = el('div', 'mod-side');
+      var stats = el('div', 'mod-stats');
+      stats.appendChild(el('span', 'mod-stat', '⤓ ' + compactNum(entry.downloads)));
+      if (Number(entry.follows) > 0) {
+        stats.appendChild(el('span', 'mod-stat', '♥ ' + compactNum(entry.follows)));
+      }
+      side.appendChild(stats);
+      var ago = timeAgo(entry.updated);
+      if (ago) side.appendChild(el('div', 'mod-time', ago));
+      actionButton(side, '安装', 'primary', function () {
         openDlModal(entry);
       });
-      row.appendChild(action);
-      host.appendChild(row);
+      card.appendChild(side);
+
+      host.appendChild(card);
     });
   }
 
@@ -1206,6 +1508,15 @@
   }
 
   function openConsole(item) {
+    // 0.9.3：从「服务器列表」点实例名直接进控制台，先把列表抽屉收起来，
+    // 否则抽屉盖在控制台上，看起来像点了没反应。
+    hideAllDrawers(null);
+    var nav = $('mobile-nav');
+    if (nav) {
+      Array.prototype.forEach.call(nav.querySelectorAll('.mnav'), function (button) {
+        button.classList.toggle('on', button.getAttribute('data-mnav') === 'servers');
+      });
+    }
     cpState.item = item;
     cpState.seq = 0;
     cpState.tick = 0;
@@ -1216,6 +1527,7 @@
     var running = item.phase === 'running';
     $('cp-status').textContent = running ? '在线' : '已停止';
     $('cp-status').className = 'pill ' + (running ? 'running' : 'stopped');
+    cpSyncButtons(running ? 'running' : 'stopped');
     var address = '';
     try {
       address = ($('lan-url').dataset.url || '').trim();
@@ -1362,6 +1674,62 @@
     }
   }
 
+  /* ---------------- 0.8.8：设计稿对应的手机底部导航 ---------------- */
+  // 首页 / 服务器列表 / 设置三个入口都落在现有面板能力上，不引入新页面。
+
+  function setupMobileNav() {
+    var nav = $('mobile-nav');
+    if (!nav) {
+      return;
+    }
+    function activate(key) {
+      Array.prototype.forEach.call(nav.querySelectorAll('.mnav'), function (button) {
+        button.classList.toggle('on', button.getAttribute('data-mnav') === key);
+      });
+    }
+    function leaveConsole() {
+      if (document.body.classList.contains('cp-open')) {
+        closeConsole();
+      }
+    }
+    Array.prototype.forEach.call(nav.querySelectorAll('.mnav'), function (button) {
+      button.onclick = function () {
+        var key = button.getAttribute('data-mnav');
+        activate(key);
+        if (key === 'home') {
+          leaveConsole();
+          hideAllDrawers(null);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } else if (key === 'servers') {
+          leaveConsole();
+          openServersPage();
+        } else if (key === 'tunnel') {
+          leaveConsole();
+          openTunnelPage();
+        } else if (key === 'mods') {
+          leaveConsole();
+          openModDownload();
+        } else if (key === 'settings') {
+          openAppSettings();
+        }
+      };
+    });
+    activate('home');
+
+    var lastY = window.scrollY || 0;
+    window.addEventListener('scroll', function () {
+      var y = window.scrollY || 0;
+      if (y < 48) {
+        document.body.classList.remove('scroll-down');
+      } else if (y - lastY > 6) {
+        document.body.classList.add('scroll-down');
+      } else if (lastY - y > 6) {
+        document.body.classList.remove('scroll-down');
+      }
+      lastY = y;
+    }, { passive: true });
+  }
+
   function setupGlobalSidebar() {
     var source = document.querySelector('#console-page .cp-side');
     var host = document.getElementById('console-page');
@@ -1379,6 +1747,183 @@
         aside.classList.toggle('open');
       };
     }
+  }
+
+  /* 0.8.9：浏览器端设置页（左栏「设置」），按手机设置页顺序排列。 */
+  function hideAllDrawers(except) {
+    ['moddownload', 'tunnel', 'files', 'backups', 'mods', 'white', 'players',
+      'shortcuts', 'launch', 'app-settings', 'servers-page'].forEach(function (id) {
+      var node = $(id);
+      if (node && node !== except && !node.classList.contains('hidden')) {
+        hide(node);
+      }
+    });
+    document.body.classList.remove('tunnel-open');
+  }
+
+  function refreshSettingsTunnel() {
+    var node = $('app-settings-tunnel-state');
+    if (!node) {
+      return;
+    }
+    api('GET', '/api/tunnel').then(function (data) {
+      if (!data || !data.has_token) {
+        node.textContent = '未登录：先在上方填访问密钥';
+        return;
+      }
+      var parts = [data.running ? '运行中' : '未运行'];
+      if (data.address) {
+        parts.push(data.address);
+      }
+      if (data.tunnel) {
+        parts.push('隧道 ' + data.tunnel);
+      }
+      if (data.autostart) {
+        parts.push('开机自动连接');
+      }
+      node.textContent = parts.join(' · ');
+    }).catch(function (error) {
+      node.textContent = '读取失败：' + error.message;
+    });
+  }
+
+  function openServersPage() {
+    var page = $('servers-page');
+    if (!page) {
+      return;
+    }
+    hideAllDrawers(page);
+    show(page);
+    renderStatus(state.status || {});
+  }
+
+  function openAppSettings() {
+    var modal = $('app-settings');
+    if (!modal) {
+      return;
+    }
+    hideAllDrawers(modal);
+    show(modal);
+    var lan = (document.getElementById('lan-url').dataset.url || window.__lanUrl || '');
+    $('app-settings-lan').textContent = lan || '未能获取局域网地址';
+    $('app-settings-version').textContent = 'MC Node 面板 v' + ((state.status && state.status.version) || '-');
+    syncThemeControls();
+    $('app-settings-tunnel').textContent = '读取登录状态…';
+    var tokenInput = $('app-settings-token');
+    var loginBtn = $('app-settings-login');
+    api('GET', '/api/tunnel').then(function (data) {
+      if (data && data.has_token) {
+        $('app-settings-tunnel').textContent = '已登录 ' + (data.token_hint || '')
+          + (data.autostart ? ' · 开机自动连接' : '');
+        // 已登录就把密钥输入框收起来，需要换密钥再点「更换密钥」。
+        if (tokenInput) { tokenInput.classList.add('hidden'); }
+        if (loginBtn) { loginBtn.textContent = '更换密钥'; loginBtn.dataset.mode = 'swap'; }
+      } else {
+        $('app-settings-tunnel').textContent = '未登录。填 natfrp 访问密钥后即可读取账号下的隧道。';
+        if (tokenInput) { tokenInput.classList.remove('hidden'); }
+        if (loginBtn) { loginBtn.textContent = '登录 / 保存'; loginBtn.dataset.mode = 'login'; }
+      }
+    }).catch(function (error) {
+      $('app-settings-tunnel').textContent = '读取登录状态失败：' + error.message;
+    });
+    refreshSettingsTunnel();
+  }
+
+  function bindAppSettings() {
+    var modal = $('app-settings');
+    if (!modal) {
+      return;
+    }
+    $('app-settings-close').onclick = function () { hide(modal); };
+    $('app-settings-copy').onclick = function () {
+      copyText(document.getElementById('lan-url').dataset.url || window.__lanUrl || '');
+    };
+    $('app-settings-theme').onclick = function () {
+      cycleTheme();
+      syncThemeControls();
+    };
+    ['theme-panel-color', 'theme-panel-alpha', 'theme-card-color', 'theme-card-alpha'].forEach(function (id) {
+      var input = $(id);
+      if (input) {
+        input.oninput = saveCustomTheme;
+      }
+    });
+    var themeReset = $('theme-reset');
+    if (themeReset) {
+      themeReset.onclick = function () {
+        try {
+          window.localStorage.removeItem(CUSTOM_THEME_KEY);
+        } catch (error) { /* 忽略 */ }
+        document.documentElement.style.removeProperty('--bg');
+        document.documentElement.style.removeProperty('--panel');
+        syncThemeControls();
+        toast('已恢复默认背景');
+      };
+    }
+    var batteryButton = $('app-settings-battery');
+    if (batteryButton) {
+      batteryButton.onclick = function () {
+        toast('手机端：系统设置 → 电池 → 找到「MC Node 面板」→ 允许后台高耗电 / 不限制');
+      };
+    }
+    var autostartButton = $('app-settings-autostart');
+    if (autostartButton) {
+      autostartButton.onclick = function () {
+        toast('小米：权限管理 → 自启动 + 省电策略「无限制」；华为：应用启动管理 → 手动管理；OPPO/vivo：允许后台运行');
+      };
+    }
+    $('app-settings-tunnel-page').onclick = function () {
+      hide(modal);
+      openTunnelPage();
+    };
+    var tunnelStart = $('app-settings-tunnel-start');
+    if (tunnelStart) {
+      tunnelStart.onclick = async function () {
+        try {
+          await api('POST', '/api/tunnel/start');
+          toast('内网穿透已启动');
+          refreshSettingsTunnel();
+        } catch (error) {
+          toast('启动失败：' + error.message, true);
+        }
+      };
+    }
+    var tunnelStop = $('app-settings-tunnel-stop');
+    if (tunnelStop) {
+      tunnelStop.onclick = async function () {
+        try {
+          await api('POST', '/api/tunnel/stop');
+          toast('内网穿透已停止');
+          refreshSettingsTunnel();
+        } catch (error) {
+          toast('停止失败：' + error.message, true);
+        }
+      };
+    }
+    $('app-settings-login').onclick = async function () {
+      var input = $('app-settings-token');
+      if (this.dataset.mode === 'swap') {
+        input.classList.remove('hidden');
+        input.focus();
+        this.textContent = '保存密钥';
+        this.dataset.mode = 'login';
+        return;
+      }
+      var token = input.value.trim();
+      if (!token) {
+        toast('请先填写访问密钥', true);
+        return;
+      }
+      try {
+        // 登录即视为「开机自动连接」，节点重启后会直接拉起隧道。
+        await api('POST', '/api/tunnel/config', { token: token, autostart: true });
+        $('app-settings-token').value = '';
+        toast('登录信息已保存');
+        openAppSettings();
+      } catch (error) {
+        toast('登录失败：' + error.message, true);
+      }
+    };
   }
 
   function setActiveNav(key) {
@@ -1415,6 +1960,16 @@
           return;
         }
         if (key === 'moddownload') { openModDownload(); return; }
+        if (key === 'setup') {
+          if (!item) { toast('先选择一个服务器', true); return; }
+          if (item.engine !== 'fabric') { toast('在线搭建仅用于 Fabric 实例', true); return; }
+          openSetup(item);
+          return;
+        }
+        if (key === 'files' || key === 'backups' || key === 'players'
+          || key === 'whitelist' || key === 'mods') {
+          if (!item) { toast('先选择一个服务器', true); return; }
+        }
         if (key === 'files') { openFiles(item); }
         if (key === 'backups') { openBackups(item); }
         if (key === 'players') { openPlayers(item); }
@@ -1466,10 +2021,43 @@
     };
   }
 
+  // 控制台页的 启动/停止/重启：按实例状态启用对应按钮。
+  function cpSyncButtons(phase) {
+    var running = phase === 'running';
+    [['cp-start', 'start'], ['cp-rc-start', 'start'],
+     ['cp-stop', 'stop'], ['cp-rc-stop', 'stop'],
+     ['cp-restart', 'restart'], ['cp-rc-restart', 'restart']].forEach(function (pair) {
+      var btn = $(pair[0]);
+      if (!btn) { return; }
+      btn.disabled = pair[1] === 'start' ? running : !running;
+    });
+  }
+
+  function cpApplyPhase(phase) {
+    if (!cpState.item) { return; }
+    cpState.item.phase = phase;
+    var running = phase === 'running';
+    $('cp-status').textContent = running ? '在线' : '已停止';
+    $('cp-status').className = 'pill ' + (running ? 'running' : 'stopped');
+    cpSyncButtons(phase);
+  }
+
   async function cpAct(action) {
     if (!cpState.item) { return; }
+    if (action === 'stop') {
+      var okStop = await confirmStop(cpState.item.name || cpState.item.id);
+      if (!okStop) { return; }
+    }
+    var id = cpState.item.id;
     try {
-      await act(cpState.item.id, action);
+      await act(id, action);
+      var fresh = null;
+      (state.status && state.status.instances || []).forEach(function (row) {
+        if (row.id === id) { fresh = row; }
+      });
+      if (fresh) {
+        cpApplyPhase(fresh.phase || 'stopped');
+      }
       window.setTimeout(function () { cpMetrics(); cpOnline(); }, 400);
     } catch (error) {
       toast(error.message, true);
@@ -1757,6 +2345,10 @@
     $('setup-log').textContent = '';
     $('setup-net').textContent = '正在检查手机网络与 Fabric 官方版本列表…';
     $('setup-title').textContent = '在线搭建 · ' + (item.name || item.id);
+    // Paper / Purpur / Vanilla 直接下官方 jar，不需要 Loader / Installer。
+    var pureJar = item.engine && String(item.engine).toLowerCase() !== 'fabric';
+    $('setup-loader-label').classList.toggle('hidden', pureJar);
+    $('setup-installer-label').classList.toggle('hidden', pureJar);
     $('setup-start').disabled = false;
     $('setup-game').disabled = false;
     $('setup-loader').disabled = false;
@@ -1949,12 +2541,17 @@
   var FABRIC_CACHE_KEY = 'mcnode.fabric.games.v1';
 
   function engineLabel(item) {
-    if (item && item.engine === 'fabric') {
+    var engine = (item && item.engine) ? String(item.engine).toLowerCase() : '';
+    if (engine !== 'horizon' && engine !== 'pumpkin') {
+      var names = {
+        fabric: 'Fabric', paper: 'Paper', purpur: 'Purpur',
+        vanilla: 'Vanilla', spigot: 'Spigot', quilt: 'Quilt'
+      };
       var game = item.game_version ? ' ' + item.game_version : '';
-      var loader = item.loader_version ? '（Loader ' + item.loader_version + '）' : '';
-      // 0.2.9：实例固定的 Java 版本，未指定（0）时不显示。
+      var loader = (engine === 'fabric' && item.loader_version)
+        ? '（Loader ' + item.loader_version + '）' : '';
       var java = item.java_version ? ' / Java ' + item.java_version : '';
-      return 'Fabric' + game + loader + java;
+      return (names[engine] || engine || 'Java') + game + loader + java;
     }
     return 'Rust(Horizon)' + (item && item.game_version ? ' ' + item.game_version : ' 26.3');
   }
@@ -3879,23 +4476,20 @@
     };
   }
 
-  function switchTunnelTab(name) {
-    tunnelTab = name;
+  // 0.9.7：隧道、日志、设置合并成一页，不再分页签。
+  function switchTunnelTab() {
+    tunnelTab = 'all';
     Array.prototype.forEach.call(document.querySelectorAll('.tp-tab'), function (btn) {
-      btn.classList.toggle('on', btn.getAttribute('data-tp') === name);
+      btn.classList.remove('on');
     });
     ['tunnels', 'log', 'set'].forEach(function (key) {
       var pane = $('tp-' + key);
       if (pane) {
-        pane.classList.toggle('hidden', key !== name);
+        pane.classList.remove('hidden');
       }
     });
-    if (name === 'log') {
-      renderTunnelLog();
-    }
-    if (name === 'set') {
-      syncTunnelSettings();
-    }
+    renderTunnelLog();
+    syncTunnelSettings();
   }
 
   function syncTunnelSettings() {
@@ -3905,7 +4499,13 @@
   }
 
   function openTunnelPage() {
+    // 0.9.2：打开穿透页就把账号域名自动填进「访问域名」。
+    if ($('tunnel-new-remote') && !$('tunnel-new-remote').value) {
+      fillTunnelDomain(false);
+    }
+    // 0.9.3：左侧导航第三个入口「隧道」，点开就是整页隧道管理。
     closeConsole();
+    hideAllDrawers($('tunnel'));
     document.body.classList.add('tunnel-open');
     $('tunnel').classList.add('tunnel-inline');
     openTunnel();
@@ -3936,6 +4536,13 @@
       $('tunnel').classList.remove('tunnel-inline');
       document.body.classList.remove('tunnel-open');
       setActiveNav('back');
+      // 左侧导航同步回到「首页」，别让「隧道」一直亮着。
+      var nav = $('mobile-nav');
+      if (nav) {
+        Array.prototype.forEach.call(nav.querySelectorAll('.mnav'), function (button) {
+          button.classList.toggle('on', button.getAttribute('data-mnav') === 'home');
+        });
+      }
     }
     if (tunnelTimer) {
       window.clearInterval(tunnelTimer);
@@ -3977,9 +4584,12 @@
     } else {
       rows.push('○ 未运行');
     }
-    if (data.address) {
-      rows.push('公网地址 ' + data.address);
-    }
+    var addresses = (data.addresses && data.addresses.length)
+      ? data.addresses : (data.address ? [data.address] : []);
+    addresses.forEach(function (addr, index) {
+      rows.push((addresses.length > 1 ? '公网地址 ' + (index + 1) + ' ' : '公网地址 ') + addr);
+    });
+    window.__mcnodeAddresses = addresses;
     if (data.last_exit && data.last_exit.text) {
       rows.push('上次：' + data.last_exit.text);
     }
@@ -4003,6 +4613,51 @@
     }
     if (!running) {
       tunnelNotified = false;
+    }
+  }
+
+  /** 0.9.6：按域名把 frpc 日志里的「域名:端口」匹配到具体隧道。 */
+  function tunnelPublicAddress(item) {
+    var list = (tunnelLast.addresses && tunnelLast.addresses.length)
+      ? tunnelLast.addresses : (tunnelLast.address ? [tunnelLast.address] : []);
+    var remote = ((item && item.remote) || '').trim();
+    if (remote) {
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].indexOf(remote) === 0) { return list[i]; }
+      }
+    }
+    return remote || list[0] || '';
+  }
+
+  /** 复制到剪贴板，带旧浏览器回退。 */
+  function copyTunnelAddress(text, button) {
+    text = String(text || '');
+    if (!text) {
+      toast('这条隧道还没有公网地址', true);
+      return;
+    }
+    function done() {
+      toast('已复制 ' + text);
+      if (button) {
+        var old = button.textContent;
+        button.textContent = '已复制';
+        window.setTimeout(function () { button.textContent = old; }, 1500);
+      }
+    }
+    function fallback() {
+      var input = document.createElement('textarea');
+      input.value = text;
+      input.style.position = 'fixed';
+      input.style.opacity = '0';
+      document.body.appendChild(input);
+      input.select();
+      try { document.execCommand('copy'); done(); } catch (e) { toast('复制失败：' + e.message, true); }
+      document.body.removeChild(input);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(fallback);
+    } else {
+      fallback();
     }
   }
 
@@ -4089,6 +4744,14 @@
       hint.textContent = on ? '已启用' : '已停用';
       left.appendChild(tag);
       left.appendChild(hint);
+      var copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'ghost tc-copy';
+      copy.textContent = '复制地址';
+      copy.title = '复制这条隧道的公网访问地址';
+      copy.onclick = function () { copyTunnelAddress(tunnelPublicAddress(item), copy); };
+      foot.appendChild(copy);
+
       var del = document.createElement('button');
       del.type = 'button';
       del.className = 'ghost tc-del';
@@ -4262,6 +4925,15 @@
       tunnelSeq = Math.max(tunnelSeq, row.seq);
     }
     tunnelLines.push(line);
+    // 0.9.2：日志窗口固定高度，数据侧按字符数自动清理（60000 字符 / 600 行双上限）。
+    var totalChars = 0;
+    for (var index = tunnelLines.length - 1; index >= 0; index -= 1) {
+      totalChars += (tunnelLines[index].text || '').length + 24;
+      if (totalChars > 60000) {
+        tunnelLines = tunnelLines.slice(index + 1);
+        break;
+      }
+    }
     if (tunnelLines.length > 600) {
       tunnelLines = tunnelLines.slice(tunnelLines.length - 600);
     }
@@ -4420,9 +5092,7 @@
     renderNodePicker();
 
     var ports = tunnelLast.ports || [];
-    if (!$('tunnel-new-name').value) {
-      $('tunnel-new-name').value = ports.length ? ports[0].name : 'MC Node 隧道';
-    }
+    // 0.9.3：隧道名称不再自动填，留空让用户自己写。
     if (!$('tunnel-new-port').value && ports.length) {
       $('tunnel-new-port').value = ports[0].port;
     }
@@ -4430,129 +5100,260 @@
 
   /* ---------------- 按 VIP 等级分栏选节点（0.6.4） ---------------- */
 
-  var nodeTierNames = ['普通节点', '青铜节点', '白银节点', '黄金节点', '铂金节点', '钻石节点'];
+  // 0.9.6：只分普通 / 青铜 / 白银三档，更高 VIP 统一并入白银。
+  var nodeTierNames = ['普通节点', '青铜节点', '白银节点'];
   var nodeTier = -1;
   var nodeTierTab = null;
 
-  function tierLabel(vip) {
+  function tierGroup(vip) {
     var n = Number(vip) || 0;
-    return nodeTierNames[n] || ('VIP ' + n + ' 节点');
+    return n <= 0 ? 0 : (n === 1 ? 1 : 2);
+  }
+  function tierLabel(vip) {
+    return nodeTierNames[tierGroup(vip)];
   }
 
+  var nodeFilterMode = 'all';
+  var nodeCollapsed = {};
+  var tunnelDomainMode = 'auto';
+
+  function updateNodeButton() {
+    var btn = $('tunnel-node-btn');
+    if (!btn) { return; }
+    var id = String(($('tunnel-new-node') && $('tunnel-new-node').value) || '');
+    var node = null;
+    var list = (remoteData.nodes || []);
+    for (var i = 0; i < list.length; i++) {
+      if (String(list[i].id) === id) { node = list[i]; break; }
+    }
+    btn.textContent = node ? ('#' + node.id + ' ' + node.name) : '选择节点';
+  }
+
+  /** 0.9.6：官方风格的节点选择——搜索、筛选控件，按等级分组的卡片网格。 */
   function renderNodePicker() {
     var tabs = $('tunnel-node-tabs');
     var list = $('tunnel-node-list');
-    if (!tabs || !list) {
-      return;
-    }
-    var all = (remoteData.nodes || []).filter(function (node) {
-      return node.allow_create;
-    });
-    var tiers = [];
-    all.forEach(function (node) {
-      var vip = Number(node.vip) || 0;
-      if (tiers.indexOf(vip) < 0) {
-        tiers.push(vip);
-      }
-    });
-    tiers.sort(function (a, b) { return a - b; });
-    if (tiers.indexOf(nodeTier) < 0) {
-      nodeTier = tiers.length ? tiers[0] : -1;
-    }
-
+    if (!tabs || !list) { return; }
+    tabs.style.display = 'none';
     tabs.innerHTML = '';
-    tiers.forEach(function (vip) {
-      var tab = document.createElement('button');
-      tab.type = 'button';
-      tab.className = 'node-tab' + (vip === nodeTier ? ' on' : '');
-      tab.textContent = tierLabel(vip);
-      tab.onclick = function () {
-        nodeTier = vip;
-        nodeTierTab = null;
-        $('tunnel-new-node').value = '';
-        renderNodePicker();
-      };
-      tabs.appendChild(tab);
-    });
-    if (!tiers.length) {
-      var emptyTab = document.createElement('div');
-      emptyTab.className = 'node-pick-empty';
-      emptyTab.textContent = '没有可建隧道的节点（可能需要实名认证）';
-      tabs.appendChild(emptyTab);
-    }
 
-    var onlyUsed = $('tunnel-only-used').checked;
-    var nodes = all.filter(function (node) {
-      return (Number(node.vip) || 0) === nodeTier;
+    var query = (($('tunnel-node-query') && $('tunnel-node-query').value) || '').trim().toLowerCase();
+    var all = (remoteData.nodes || []).filter(function (node) {
+      if (nodeFilterMode === 'used') { return !!node.in_use; }
+      if (nodeFilterMode === 'public') { return !!node.public_game; }
+      return node.allow_create;
+    }).filter(function (node) {
+      if (!query) { return true; }
+      return (node.name || '').toLowerCase().indexOf(query) >= 0
+        || String(node.id).indexOf(query) >= 0
+        || (node.host || '').toLowerCase().indexOf(query) >= 0;
     });
-    if (onlyUsed) {
-      nodes = nodes.filter(function (node) {
-        return !!node.in_use;
-      });
-    }
+
+    var groups = [];
+    all.forEach(function (node) {
+      var vip = tierGroup(node.vip);
+      var g = null;
+      for (var i = 0; i < groups.length; i++) { if (groups[i].vip === vip) { g = groups[i]; break; } }
+      if (!g) { g = { vip: vip, nodes: [] }; groups.push(g); }
+      g.nodes.push(node);
+    });
+    groups.sort(function (a, b) { return a.vip - b.vip; });
+
     list.innerHTML = '';
-    if (!nodes.length) {
-      var tip = document.createElement('div');
-      tip.className = 'node-pick-empty';
-      tip.textContent = onlyUsed
-        ? '这一档里没有你正在使用的节点，取消勾选即可看全部'
-        : '这一档暂时没有可建隧道的节点';
-      list.appendChild(tip);
+    if (!groups.length) {
+      var empty = document.createElement('div');
+      empty.className = 'node-pick-empty';
+      empty.textContent = '没有符合条件的节点（可能需要先实名认证）';
+      list.appendChild(empty);
+      updateNodeButton();
       return;
     }
-    nodes.forEach(function (node) {
-      var id = String(node.id);
-      if (nodeTierTab === null && $('tunnel-new-node').value) {
-        nodeTierTab = $('tunnel-new-node').value;
-      }
-      var item = document.createElement('button');
-      item.type = 'button';
-      item.className = 'node-pick-item' + (id === nodeTierTab ? ' sel' : '');
-      var name = document.createElement('span');
-      name.className = 'np-name';
-      name.textContent = node.name
-        + (node.in_use ? ' · 使用中' : '')
-        + (node.public_game ? ' · 可公开游戏' : '');
-      var meta = document.createElement('span');
-      meta.className = 'np-meta';
-      meta.textContent = (node.mainland ? '国内' : '海外')
-        + (node.band ? ' · ' + node.band + ' Mbps' : '')
-        + (node.host ? ' · ' + node.host : '');
-      item.appendChild(name);
-      item.appendChild(meta);
-      if (node.description) {
-        var desc = document.createElement('span');
-        desc.className = 'np-meta';
-        desc.textContent = node.description;
-        item.appendChild(desc);
-      }
-      item.onclick = function () {
-        nodeTierTab = id;
-        $('tunnel-new-node').value = id;
+    var selected = String(($('tunnel-new-node') && $('tunnel-new-node').value) || '');
+    groups.forEach(function (g) {
+      var head = document.createElement('div');
+      head.className = 'node-group-head';
+      var open = !nodeCollapsed[g.vip];
+      head.innerHTML = '<span class="node-tab tier-' + g.vip + '">'
+        + tierLabel(g.vip) + '（' + (g.nodes.some(function (n) { return n.mainland; }) ? '内地' : '海外') + '）</span>'
+        + '<span class="cnt">' + g.nodes.length + ' 个 · ' + (open ? '▲' : '▼') + '</span>';
+      head.onclick = function () {
+        nodeCollapsed[g.vip] = open;
         renderNodePicker();
       };
-      list.appendChild(item);
+      list.appendChild(head);
+      if (!open) { return; }
+
+      g.nodes.forEach(function (node) {
+        var id = String(node.id);
+        var item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'node-pick-item' + (id === selected ? ' sel' : '');
+        var name = document.createElement('span');
+        name.className = 'np-name';
+        name.textContent = '#' + id + ' ' + node.name;
+        var tags = document.createElement('span');
+        if (node.public_game) {
+          var t1 = document.createElement('span'); t1.className = 'node-tag'; t1.textContent = '公开游戏'; tags.appendChild(t1);
+        }
+        if (node.in_use) {
+          var t2 = document.createElement('span'); t2.className = 'node-tag used'; t2.textContent = '使用中'; tags.appendChild(t2);
+        }
+        if (node.band) {
+          var t3 = document.createElement('span'); t3.className = 'node-tag band'; t3.textContent = node.band + 'M'; tags.appendChild(t3);
+        }
+        var meta = document.createElement('span');
+        meta.className = 'np-meta';
+        meta.textContent = node.host || (node.description || (node.mainland ? '国内' : '海外'));
+        item.appendChild(name);
+        item.appendChild(tags);
+        item.appendChild(meta);
+        item.onclick = function () {
+          $('tunnel-new-node').value = id;
+          nodeTier = g.vip;
+          nodeTierTab = id;
+          var panel = $('tunnel-node-pick');
+          if (panel) { panel.hidden = true; }
+          renderNodePicker();
+        };
+        list.appendChild(item);
+      });
     });
+    updateNodeButton();
+  }
+
+  /** 域名模式按钮：禁用 / 自动 / 自定义。 */
+  function bindDomainMode() {
+    var wrap = $('tunnel-domain-mode');
+    if (!wrap) { return; }
+    wrap.onclick = function (event) {
+      var target = event.target;
+      var btn = target && target.closest ? target.closest('button[data-mode]') : null;
+      if (!btn) { return; }
+      tunnelDomainMode = btn.getAttribute('data-mode');
+      var buttons = wrap.querySelectorAll('button[data-mode]');
+      for (var i = 0; i < buttons.length; i++) {
+        buttons[i].classList.toggle('on', buttons[i] === btn);
+      }
+      var auto = $('tunnel-new-remote');
+      var custom = $('tunnel-custom-remote');
+      if (auto) { auto.hidden = tunnelDomainMode !== 'auto'; }
+      if (custom) { custom.hidden = tunnelDomainMode !== 'custom'; }
+      if (tunnelDomainMode === 'auto') { fillTunnelDomain(false); }
+    };
+  }
+
+  /** 把新建表单里当前选择的节点显示到按钮上。 */
+  function initNewTunnelForm() {
+    var nodeBtn = $('tunnel-node-btn');
+    if (nodeBtn) {
+      nodeBtn.onclick = function () {
+        var panel = $('tunnel-node-pick');
+        if (!panel) { return; }
+        panel.hidden = !panel.hidden;
+        if (!panel.hidden) { renderNodePicker(); }
+      };
+    }
+    var done = $('tunnel-node-done');
+    if (done) { done.onclick = function () { $('tunnel-node-pick').hidden = true; }; }
+    var query = $('tunnel-node-query');
+    if (query) { query.oninput = renderNodePicker; }
+    var filters = $('tunnel-node-filters');
+    if (filters) {
+      filters.onclick = function (event) {
+        var btn = event.target && event.target.closest ? event.target.closest('button[data-f]') : null;
+        if (!btn) { return; }
+        nodeFilterMode = btn.getAttribute('data-f');
+        var buttons = filters.querySelectorAll('button[data-f]');
+        for (var i = 0; i < buttons.length; i++) { buttons[i].classList.toggle('on', buttons[i] === btn); }
+        renderNodePicker();
+      };
+    }
+    var passGen = $('tunnel-pass-gen');
+    if (passGen) {
+      passGen.onclick = function () {
+        var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+        var text = '';
+        for (var i = 0; i < 12; i++) { text += chars.charAt(Math.floor(Math.random() * chars.length)); }
+        $('tunnel-new-password').value = text;
+      };
+    }
+    bindDomainMode();
+    updateNodeButton();
+  }
+
+  /** 自动读取账号可用域名并填入「访问域名」。 */
+  async function fillTunnelDomain(manual) {
+    var input = $('tunnel-new-remote');
+    if (!input) {
+      return;
+    }
+    try {
+      var data = await api('GET', '/api/tunnel/domain');
+      var value = (data && (data.suggested || data.domain)) || '';
+      if (value) {
+        input.value = value;
+        $('tunnel-create-hint').textContent = '已填入域名 ' + value;
+      } else if (manual) {
+        toast('账号还没有可用域名，先去樱花后台申请子域', true);
+      }
+    } catch (error) {
+      if (manual) {
+        toast('域名读取失败：' + error.message, true);
+      }
+    }
+  }
+
+  // 0.9.3：隧道类型只有 TCP / UDP。
+  function syncTunnelTypeFields() {
+    var typeInput = $('tunnel-new-type');
+    if (!typeInput) {
+      return;
+    }
+    var ip = $('tunnel-new-ip');
+    if (ip && !ip.value.trim()) {
+      ip.value = '127.0.0.1';
+    }
   }
 
   async function createTunnel() {
     var name = $('tunnel-new-name').value.trim();
+    if (!name) {
+      toast('先填隧道名称', true);
+      $('tunnel-new-name').focus();
+      return;
+    }
     var node = $('tunnel-new-node').value;
     var port = Number($('tunnel-new-port').value) || 0;
+    var kind = ($('tunnel-new-type') && $('tunnel-new-type').value) || 'tcp';
+    var localIp = (($('tunnel-new-ip') && $('tunnel-new-ip').value) || '127.0.0.1').trim();
+    var remote = '';
+    if (tunnelDomainMode === 'custom') {
+      remote = (($('tunnel-custom-remote') && $('tunnel-custom-remote').value) || '').trim();
+    } else if (tunnelDomainMode === 'auto') {
+      remote = (($('tunnel-new-remote') && $('tunnel-new-remote').value) || '').trim();
+    }
+    var note = (($('tunnel-new-note') && $('tunnel-new-note').value) || '').trim();
+    var password = (($('tunnel-new-password') && $('tunnel-new-password').value) || '').trim();
     if (!node) {
-      toast('先在节点下拉里选一个节点', true);
+      toast('先选一个节点', true);
       return;
     }
     if (!port) {
       toast('本地端口不能为空', true);
       return;
     }
+
     $('tunnel-create-hint').textContent = '创建中…';
     try {
       var data = await api('POST', '/api/tunnel/remote/create', {
         name: name,
         node: node,
-        port: port
+        port: port,
+        local_ip: localIp,
+        type: kind,
+        remote: remote,
+        note: note,
+        password: password
       });
       $('tunnel-create-hint').textContent = '已创建 #' + data.id;
       // 新隧道直接并入启用集合，并让 frpc 按新集合重起。
@@ -4622,7 +5423,7 @@
     if (!mods.length) {
       var empty = document.createElement('div');
       empty.className = 'muted';
-      empty.textContent = '还没有 mod。点右上角「上传 .hmod」把编好的服务端 mod 传进来。';
+      empty.textContent = '还没有 mod。点右上角「上传Mods」把编好的服务端 mod 传进来。';
       box.appendChild(empty);
       return;
     }
@@ -5200,7 +6001,24 @@
   function bind() {
 
     $('console-close').onclick = closeConsole;
+    $('top-copy').onclick = copyLan;
     setupGlobalSidebar();
+    applyCustomTheme();
+    setupMobileNav();
+    bindAppSettings();
+    // 0.9.5：新建入口放到「服务器」页，首页只做简单概览。
+    var serversNew = $('servers-new');
+    if (serversNew) {
+      serversNew.onclick = function () { openCreateModal(); };
+    }
+    var serversClose = $('servers-close');
+    if (serversClose) {
+      serversClose.onclick = function () { hide($('servers-page')); };
+    }
+    var topRefresh = $('top-refresh');
+    if (topRefresh) {
+      topRefresh.onclick = function () { loadStatus(); loadMetrics(); };
+    }
     bindConsolePage();
     bindPullRefresh();
     $('console-clear').onclick = clearConsole;
@@ -5279,6 +6097,25 @@
     $('tunnel-start').onclick = startTunnel;
     $('tunnel-stop').onclick = stopTunnel;
     $('tunnel-create').onclick = createTunnel;
+    var autoDomain = $('tunnel-remote-auto');
+    if (autoDomain) {
+      autoDomain.onclick = function () { fillTunnelDomain(true); };
+    }
+    // 0.9.6：面板穿透改成按钮，名称、本机地址、8081 端口全部自动填好。
+    var panelQuick = $('tunnel-panel-quick');
+    if (panelQuick) {
+      panelQuick.onclick = function () {
+        $('tunnel-new-name').value = '面板穿透';
+        $('tunnel-new-note').value = 'MC Node 面板专用';
+        $('tunnel-new-ip').value = '127.0.0.1';
+        $('tunnel-new-port').value = String(location.port || 8081);
+        $('tunnel-new-type').value = 'tcp';
+        syncTunnelTypeFields();
+        fillTunnelDomain(false);
+        toast('已填好面板穿透：本地 127.0.0.1:' + (location.port || 8081));
+      };
+    }
+    initNewTunnelForm();
     bindTunnelTabs();
     bindTunnelSettings();
     // 0.5.4：备份与回档抽屉
@@ -5399,9 +6236,11 @@
     // 0.5.3：资源实时监测与存放路径选项。
     loadStorageRoots().then(refreshStorageHint);
     loadMetrics().catch(function () {});
+    refreshTunnelBrief();
     if (!metricsTimer) {
       metricsTimer = window.setInterval(function () {
         loadMetrics().catch(function () {});
+        refreshTunnelBrief();
       }, 3000);
     }
   }
@@ -5415,6 +6254,7 @@
     loadStatus();
     loadNet();
     loadMetrics().catch(function () {});
+    refreshTunnelBrief();
     if (cpState.item && document.body.classList.contains('cp-open')) {
       cpPoll();
       cpMetrics();

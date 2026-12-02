@@ -275,6 +275,8 @@ struct Shared {
     lines: VecDeque<LogLine>,
     seq: u64,
     address: Option<String>,
+    /// 0.9.6：frpc 每条隧道都会打印自己的公网地址，全部收集，供面板同时展示。
+    addresses: Vec<String>,
     connected: bool,
 }
 
@@ -284,6 +286,7 @@ impl Shared {
             lines: VecDeque::new(),
             seq: 0,
             address: None,
+            addresses: Vec::new(),
             connected: false,
         }
     }
@@ -291,7 +294,13 @@ impl Shared {
     fn push(&mut self, text: String) {
         self.seq += 1;
         if let Some(address) = extract_address(&text) {
-            self.address = Some(address);
+            self.address = Some(address.clone());
+            if !self.addresses.contains(&address) {
+                self.addresses.push(address);
+                if self.addresses.len() > 32 {
+                    self.addresses.remove(0);
+                }
+            }
         }
         // natfrp 的客户端日志里，隧道建立成功会带这些字样。
         if text.contains("启动成功") || text.contains("start proxy success") || text.contains("proxy success") {
@@ -552,11 +561,14 @@ pub fn toggle(root: &Path, id: &str, on: bool) -> Result<String, String> {
         return Err("隧道 ID 只能是数字".into());
     }
     let settings = load(root);
-    let all = settings.all_ids();
+    let mut all = settings.all_ids();
+    // 0.9.4：账号里已有、但本地还没记录过的隧道，点开关时自动补进已保存列表，
+    // 不再直接报「不在已保存的隧道 ID 里」让开关失效。
     if !all.contains(&id) {
-        return Err(format!("隧道 #{id} 不在已保存的隧道 ID 里，先在设置里把它加进去"));
+        all.push(id.clone());
+        save(root, None, Some(&all.join(",")), None, false, None)?;
     }
-    let mut list = settings.active_ids();
+    let mut list = load(root).active_ids();
     if on {
         if !list.contains(&id) {
             list.push(id.clone());
@@ -584,7 +596,8 @@ pub fn toggle(root: &Path, id: &str, on: bool) -> Result<String, String> {
     if on || was_running {
         match start(root) {
             Ok(started) => return Ok(format!("{note}；{started}")),
-            Err(error) => return Err(format!("{note}，但 frpc 启动失败：{error}")),
+            // 开关状态已经保存成功，frpc 起不来只是连接问题，不再当成失败把开关弹回去。
+            Err(error) => return Ok(format!("{note}；frpc 暂未启动：{error}")),
         }
     }
     Ok(note)
@@ -764,13 +777,13 @@ pub fn status(root: &Path, ports: &[(String, u16)]) -> Json {
         }
         record_exit(text);
     }
-    let (address, connected, tail, seq, exit_note) = {
+    let (address, addresses, connected, tail, seq, exit_note) = {
         let shared = buffer();
         let guard = shared.lock().ok();
-        let (address, connected, seq) = guard
+        let (address, addresses, connected, seq) = guard
             .as_ref()
-            .map(|g| (g.address.clone(), g.connected, g.seq))
-            .unwrap_or((None, false, 0));
+            .map(|g| (g.address.clone(), g.addresses.clone(), g.connected, g.seq))
+            .unwrap_or((None, Vec::new(), false, 0));
         let tail: Vec<Json> = guard
             .as_ref()
             .map(|g| {
@@ -797,7 +810,7 @@ pub fn status(root: &Path, ports: &[(String, u16)]) -> Json {
             .map(|(at, text)| {
                 crate::json! { "at" => at, "text" => text }
             });
-        (address, connected, tail, seq, exit_note)
+        (address, addresses, connected, tail, seq, exit_note)
     };
     let port_rows: Vec<Json> = ports
         .iter()
@@ -811,7 +824,8 @@ pub fn status(root: &Path, ports: &[(String, u16)]) -> Json {
         "connected" => connected,
         "pid" => pid as u64,
         "uptime" => uptime,
-        "address" => address.unwrap_or_default(),
+        "address" => address.clone().unwrap_or_default(),
+        "addresses" => Json::Arr(addresses.iter().map(|a| Json::Str(a.clone())).collect()),
         "tunnel" => tunnel,
         "ids" => Json::Arr(settings.all_ids().into_iter().map(Json::Str).collect()),
         "enabled" => Json::Arr(settings.active_ids().into_iter().map(Json::Str).collect()),
@@ -836,7 +850,7 @@ pub fn status(root: &Path, ports: &[(String, u16)]) -> Json {
 pub fn log(since: u64) -> Json {
     let shared = buffer();
     let guard = shared.lock();
-    let (lines, seq, address, connected, running) = match guard.as_ref() {
+    let (lines, seq, address, addresses, connected, running) = match guard.as_ref() {
         Ok(g) => (
             g.lines
                 .iter()
@@ -852,19 +866,21 @@ pub fn log(since: u64) -> Json {
                 .collect::<Vec<Json>>(),
             g.seq,
             g.address.clone().unwrap_or_default(),
+            g.addresses.clone(),
             g.connected,
             RUNTIME
                 .lock()
                 .map(|r| r.is_some())
                 .unwrap_or(false),
         ),
-        Err(_) => (Vec::new(), 0, String::new(), false, false),
+        Err(_) => (Vec::new(), 0, String::new(), Vec::new(), false, false),
     };
     crate::json! {
         "ok" => true,
         "lines" => Json::Arr(lines),
         "seq" => seq,
         "address" => address,
+        "addresses" => Json::Arr(addresses.iter().map(|a| Json::Str(a.clone())).collect()),
         "connected" => connected,
         "running" => running,
     }
@@ -990,11 +1006,68 @@ pub fn remote(root: &Path) -> Json {
         },
         "tunnels" => Json::Arr(tunnels),
         "nodes" => Json::Arr(nodes),
+        // 0.9.4：补上启用状态，面板/手机的隧道开关才能正确回显（之前漏了这个字段，
+        // 拨动开关后刷新又全部变回关闭，看起来像开关失效）。
+        "enabled" => Json::Arr(settings.active_ids().into_iter().map(Json::Str).collect()),
     }
 }
 
-/// 新建一条 TCP 隧道，返回新隧道 ID（数字字符串）。
-pub fn create_remote(root: &Path, name: &str, node: &str, port: u16) -> Result<String, String> {
+/// 读取账号可用的访问域名（子域绑定），并给一个可直接用的建议值。
+/// 用于「新建隧道」里的访问域名自动填充。
+pub fn domain_info(root: &Path) -> Result<Json, String> {
+    let settings = load(root);
+    let token = settings.token.trim().to_owned();
+    if token.is_empty() {
+        return Err("还没有保存访问密钥".into());
+    }
+    let value = crate::net::fetch_json_authed(&format!("{API_BASE}/domain/get"), &token, 20)?;
+    let domain = value
+        .get("domain")
+        .and_then(Json::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let words: Vec<Json> = value
+        .get("words")
+        .and_then(Json::as_array)
+        .map(|items| items.to_vec())
+        .unwrap_or_default();
+    let first_word = words
+        .iter()
+        .filter_map(Json::as_str)
+        .next()
+        .unwrap_or("@");
+    let suggested = if domain.is_empty() {
+        String::new()
+    } else if first_word == "@" {
+        domain.clone()
+    } else {
+        format!("{first_word}.{domain}")
+    };
+    Ok(crate::json! {
+        "ok" => true,
+        "domain" => domain,
+        "suggested" => suggested,
+        "words" => Json::Arr(words),
+    })
+}
+
+/// 新建隧道，返回新隧道 ID（数字字符串）。
+///
+/// 0.9.3：支持指定本地地址（可填局域网 IP，穿透别的设备上的服务），
+/// 隧道类型只保留 tcp / udp（自动 HTTPS 已移除）。
+#[allow(clippy::too_many_arguments)]
+pub fn create_remote(
+    root: &Path,
+    name: &str,
+    node: &str,
+    local_ip: &str,
+    port: u16,
+    kind: &str,
+    remote: &str,
+    note: &str,
+    password: &str,
+) -> Result<String, String> {
     let settings = load(root);
     let token = settings.token.trim().to_owned();
     if token.is_empty() {
@@ -1014,18 +1087,57 @@ pub fn create_remote(root: &Path, name: &str, node: &str, port: u16) -> Result<S
     if port < 1 {
         return Err("本地端口无效".into());
     }
-    let note = format!("MC Node 自动创建 · 本地 {port}");
+    let kind = match kind.trim().to_ascii_lowercase().as_str() {
+        "udp" => "udp",
+        "" | "tcp" => "tcp",
+        other => return Err(format!("不支持的隧道类型：{other}")),
+    };
+    // 本地地址允许 127.0.0.1、局域网 IPv4 与主机名；不允许空、空格与路径字符。
+    let local_ip = {
+        let value = local_ip.trim();
+        if value.is_empty() {
+            "127.0.0.1"
+        } else {
+            value
+        }
+    };
+    if !local_ip
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':')
+    {
+        return Err("本地地址只能填 IP 或主机名".into());
+    }
+    let remote = remote.trim();
+    if !remote.is_empty()
+        && !remote
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    {
+        return Err("域名格式不正确".into());
+    }
+    let note = if !note.trim().is_empty() {
+        note.trim().to_owned()
+    } else {
+        format!("MC Node 自动创建 · 本地 {local_ip}:{port}")
+    };
+    let mut params: Vec<(&str, String)> = vec![
+        ("name", name.to_owned()),
+        ("type", kind.to_owned()),
+        ("node", node.to_owned()),
+        ("local_ip", local_ip.to_owned()),
+        ("local_port", port.to_string()),
+        ("note", note),
+    ];
+    if !remote.is_empty() {
+        params.push(("remote", remote.to_owned()));
+    }
+    if !password.trim().is_empty() {
+        params.push(("password", password.trim().to_owned()));
+    }
     let result = crate::net::post_form_authed(
         &format!("{API_BASE}/tunnels"),
         &token,
-        &[
-            ("name", name.to_owned()),
-            ("type", "tcp".to_owned()),
-            ("node", node.to_owned()),
-            ("local_ip", "127.0.0.1".to_owned()),
-            ("local_port", port.to_string()),
-            ("note", note),
-        ],
+        &params,
         30,
     )?;
     let id = result

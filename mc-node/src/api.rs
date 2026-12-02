@@ -153,6 +153,17 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
             Response::json(200, &crate::tunnel::remote(&state.root))
         }
 
+        ["api", "tunnel", "domain"] if request.method == "GET" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            match crate::tunnel::domain_info(&state.root) {
+                Ok(value) => Response::json(200, &value),
+                Err(error) => Response::error(400, &error),
+            }
+        }
+
         ["api", "tunnel", "remote", "create"] if request.method == "POST" => {
             let body = match json::parse(&request.body) {
                 Ok(value) => value,
@@ -168,7 +179,25 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
             if port == 0 || port > 65535 {
                 return Response::error(400, "本地端口必须在 1-65535 之间");
             }
-            match crate::tunnel::create_remote(&state.root, name, node, port as u16) {
+            let local_ip = body
+                .get("local_ip")
+                .and_then(Json::as_str)
+                .unwrap_or("127.0.0.1");
+            let kind = body.get("type").and_then(Json::as_str).unwrap_or("tcp");
+            let remote = body.get("remote").and_then(Json::as_str).unwrap_or("");
+            let note = body.get("note").and_then(Json::as_str).unwrap_or("");
+            let password = body.get("password").and_then(Json::as_str).unwrap_or("");
+            match crate::tunnel::create_remote(
+                &state.root,
+                name,
+                node,
+                local_ip,
+                port as u16,
+                kind,
+                remote,
+                note,
+                password,
+            ) {
                 Ok(id) => Response::json(
                     201,
                     &crate::json! { "ok" => true, "id" => id },
@@ -1452,7 +1481,7 @@ fn start_setup(shared: &Arc<Mutex<NodeState>>, id: &str, body: &str) -> Response
         return Response::error(404, "实例不存在");
     };
     if !crate::fabric::is_fabric(&instance.meta.engine) {
-        return Response::error(400, "在线搭建只适用于 Java 版（Fabric）实例");
+        return Response::error(400, "在线搭建只适用于 Java 版（Fabric / Paper / Purpur / Vanilla）实例");
     }
     if instance.child.is_some() {
         return Response::error(409, "请先停止实例再执行在线搭建");
@@ -1460,9 +1489,17 @@ fn start_setup(shared: &Arc<Mutex<NodeState>>, id: &str, body: &str) -> Response
     let dir = state.instance_dir(id);
     let root = state.root.clone();
     let xmx = state.config.jvm_xmx_mb();
+    let engine = instance.meta.engine.clone();
     let game = field(&parsed, "game")
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| instance.meta.game_version.clone());
+    // 0.9.0：Paper / Purpur / Vanilla 直接下官方 jar；Fabric 仍走 Installer。
+    if crate::fabric::is_pure_jar_core(&engine) {
+        return match crate::setup::start_core(dir, engine, game, root) {
+            Ok(task) => Response::json(200, &crate::json! { "ok" => true, "task" => task }),
+            Err(error) => Response::error(409, &error),
+        };
+    }
     // 0.5.1：按本次实际选择的版本算 Java 大版本，而不是沿用实例创建时
     // 固化的 meta.java_version（26.3 会固化 25，改选 1.20.1 时必须用 17）。
     let java_version = crate::fabric::java_version_for_game(&game);

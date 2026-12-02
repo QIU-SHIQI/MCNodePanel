@@ -189,6 +189,162 @@ fn busy_for(dir: &Path) -> bool {
     false
 }
 
+/// 0.9.0：Paper / Purpur / Vanilla 等纯 jar 核心的在线搭建。
+/// 只下载官方发布的服务端 jar，写 eula 与 mcnode.conf，启动仍走 start_fabric 的
+/// 通用 JVM 路径（resolve_launch 会从 MANIFEST 读取 Main-Class）。
+pub fn start_core(dir: PathBuf, core: String, game: String, root: PathBuf) -> Result<String, String> {
+    let core = core.trim().to_ascii_lowercase();
+    if !crate::fabric::is_pure_jar_core(&core) {
+        return Err(format!("暂不支持的服务端核心：{core}"));
+    }
+    let game = game.trim().to_owned();
+    if game.is_empty() {
+        return Err("游戏版本不能为空".to_owned());
+    }
+    if game.contains('/') || game.contains('\\') || game.contains("..") || game.contains('%') {
+        return Err(format!("游戏版本「{game}」包含非法字符"));
+    }
+    if busy_for(&dir) {
+        return Err("该实例已有进行中的搭建任务，请等待完成".to_owned());
+    }
+    if fabric::jre_available_versions(&root).is_empty() {
+        return Err("随包 Java 运行时还没解压完成，请稍后再试".to_owned());
+    }
+    let id = format!("setup-{}", now());
+    let task = Arc::new(Mutex::new(Task {
+        id: id.clone(),
+        dir: dir.clone(),
+        state: "running",
+        step: "准备中".to_owned(),
+        progress: 0,
+        logs: Vec::new(),
+        error: String::new(),
+        started_at: now(),
+    }));
+    if let Ok(mut registry) = registry().lock() {
+        while registry.len() >= 8 {
+            if let Some(key) = registry.keys().next().cloned() {
+                registry.remove(&key);
+            } else {
+                break;
+            }
+        }
+        registry.insert(id.clone(), Arc::clone(&task));
+    }
+    let thread_task = Arc::clone(&task);
+    std::thread::spawn(move || {
+        let result = run_core_setup(&thread_task, &dir, &core, &game);
+        if let Ok(mut guard) = thread_task.lock() {
+            match result {
+                Ok(()) => {
+                    guard.state = "done";
+                    guard.progress = 100;
+                    guard.step = "搭建完成".to_owned();
+                }
+                Err(error) => {
+                    guard.state = "error";
+                    guard.error = error.clone();
+                    guard.step = "搭建失败".to_owned();
+                }
+            }
+        }
+    });
+    Ok(id)
+}
+
+fn run_core_setup(task: &Arc<Mutex<Task>>, dir: &Path, core: &str, game: &str) -> Result<(), String> {
+    let label = match core {
+        "paper" => "Paper",
+        "purpur" => "Purpur",
+        "vanilla" => "原版 Vanilla",
+        "spigot" => "Spigot",
+        _ => core,
+    };
+    push(task, format!("开始在线搭建 {label} 服务端：Minecraft {game}"));
+    step(task, 5, "检查网络与下载桥");
+    let probe = net::probe();
+    if probe.get("ok").and_then(Json::as_bool) != Some(true) {
+        return Err(format!(
+            "无法连接下载桥：{}。请确认 App 在前台运行、已授予联网权限。",
+            probe.get("error").and_then(Json::as_str).unwrap_or("未知错误")
+        ));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建实例目录失败：{e}"))?;
+    let dest = dir.join("server.jar");
+    let _ = std::fs::remove_file(&dest);
+
+    let size = match core {
+        "vanilla" => download_vanilla_server(task, dir, game)?,
+        "paper" => download_paper(task, dir, game)?,
+        "purpur" => download_purpur(task, dir, game)?,
+        "spigot" => {
+            return Err("Spigot 没有官方直链，需要 BuildTools 现场编译；请改用 Paper/Purpur，或自行上传 Spigot jar".to_owned())
+        }
+        other => return Err(format!("暂不支持的核心：{other}")),
+    };
+    push(task, format!("服务端 jar 已就绪：{}（{} MB）", dest.display(), size / (1024 * 1024)));
+
+    step(task, 88, "写入 eula 与启动配置");
+    std::fs::write(dir.join("eula.txt"), "# 由 MC Node 在线搭建生成\neula=true\n")
+        .map_err(|e| format!("写入 eula.txt 失败：{e}"))?;
+    std::fs::write(
+        dir.join("mcnode.conf"),
+        format!("# 由 MC Node 生成：{label} 服务端\njar=server.jar\n"),
+    )
+    .map_err(|e| format!("写入 mcnode.conf 失败：{e}"))?;
+    step(task, 100, "搭建完成");
+    push(task, "搭建完成，可以点「启动」开服了。");
+    Ok(())
+}
+
+fn download_paper(task: &Arc<Mutex<Task>>, dir: &Path, game: &str) -> Result<u64, String> {
+    let encoded = net::percent_encode(game);
+    let versions_url = format!("https://api.papermc.io/v2/projects/paper/versions/{encoded}");
+    push(task, format!("读取 Paper 版本列表：{versions_url}"));
+    let meta = net::fetch_json(&versions_url, 30)?;
+    let builds = meta
+        .get("builds")
+        .and_then(Json::as_array)
+        .ok_or_else(|| format!("Paper 没有 {game} 的构建（可能是尚未支持的新版本）"))?;
+    let build = builds
+        .last()
+        .and_then(Json::as_u64)
+        .ok_or_else(|| "Paper 构建列表为空".to_owned())?;
+    step(task, 25, format!("读取 Paper 构建 {build}"));
+    let build_url = format!("{versions_url}/builds/{build}");
+    let detail = net::fetch_json(&build_url, 30)?;
+    let name = detail
+        .get("downloads")
+        .and_then(|value| value.get("application"))
+        .and_then(|value| value.get("name"))
+        .and_then(Json::as_str)
+        .ok_or_else(|| "Paper 构建缺少下载文件名".to_owned())?;
+    let url = format!("{build_url}/downloads/{name}");
+    push(task, format!("下载 Paper：{url}"));
+    step(task, 40, "下载 Paper 服务端 jar");
+    let size = net::fetch_file(&url, &dir.join("server.jar"), 300)?;
+    if size < 1024 {
+        let _ = std::fs::remove_file(dir.join("server.jar"));
+        return Err("Paper 下载内容异常（文件过小）".to_owned());
+    }
+    Ok(size)
+}
+
+fn download_purpur(task: &Arc<Mutex<Task>>, dir: &Path, game: &str) -> Result<u64, String> {
+    let url = format!(
+        "https://api.purpurmc.org/v2/purpur/{}/latest/download",
+        net::percent_encode(game)
+    );
+    push(task, format!("下载 Purpur：{url}"));
+    step(task, 40, "下载 Purpur 服务端 jar");
+    let size = net::fetch_file(&url, &dir.join("server.jar"), 300)?;
+    if size < 1024 {
+        let _ = std::fs::remove_file(dir.join("server.jar"));
+        return Err("Purpur 下载内容异常（文件过小）".to_owned());
+    }
+    Ok(size)
+}
+
 /// 启动一次在线搭建（后台线程），立即返回任务 id。
 #[allow(clippy::too_many_arguments)]
 pub fn start(
@@ -426,12 +582,14 @@ fn run_setup(
     // 0.5.2：预下载成功就不再给 installer 传 -downloadMinecraft，避免手机
     // 重复下载同一份 40+ MB 的 server.jar；预下载失败才交给 installer 自补。
     step(task, 55, "下载 Mojang 官方原版 server.jar");
+    let mut vanilla_error = String::new();
     let vanilla_ready = match download_vanilla_server(task, dir, game) {
         Ok(size) => {
             push(task, format!("官方 server.jar 已就位：{size} B"));
             true
         }
         Err(error) => {
+            vanilla_error = error.clone();
             push(task, format!("官方 server.jar 预下载失败：{error}（交给 Installer 自行补齐）"));
             false
         }
@@ -439,7 +597,13 @@ fn run_setup(
 
     // ---- 5. 视 jar 类型生成 fabric-server-launch.jar ----
     let launch_jar = dir.join(fabric::OFFLINE_LAUNCH_JAR);
-    if has_launcher && !has_installer {
+    // 0.9.2：上次已经生成过启动器、只是 server.jar 没下完时，重试不必再跑
+    // 一遍 Installer（它联网慢且容易失败），直接进第 5.5 步补 jar。
+    let reuse_launcher = launch_jar.is_file() && !vanilla_ready;
+    if reuse_launcher {
+        step(task, 72, "复用已有启动器");
+        push(task, "检测到 fabric-server-launch.jar 已存在，本次跳过 Installer，只补下载缺失文件。");
+    } else if has_launcher && !has_installer {
         step(task, 72, "安装启动器");
         std::fs::copy(&installer_jar, &launch_jar).map_err(|e| e.to_string())?;
         push(task, "服务端 jar 本身就是 launcher，直接落盘为 fabric-server-launch.jar".to_owned());
@@ -506,6 +670,32 @@ fn run_setup(
         main_class = fabric::OFFLINE_MAIN_CLASS.to_owned();
     }
 
+    // ---- 5.5 兜底：Installer 联网失败时，server.jar 可能仍缺失 ----
+    // 0.9.2：手机上安装器常因 Java HttpClient 的 TLS/代理问题退出 1，
+    // 即使它成功生成了 fabric-server-launch.jar，也不会带回 game jar。
+    // 这里删掉可能残留的空文件，再用多源续传补一次。
+    if fabric::find_game_jar(dir, None).is_none() {
+        let candidate = dir.join("server.jar");
+        if candidate.is_file() {
+            let len = std::fs::metadata(&candidate).map(|m| m.len()).unwrap_or(0);
+            if len < 1024 {
+                let _ = std::fs::remove_file(&candidate);
+            }
+        }
+        step(task, 80, "补下载官方 server.jar");
+        push(task, "Installer 未带回 game jar，改为由节点直接下载（支持断点续传）。");
+        match download_vanilla_server(task, dir, game) {
+            Ok(size) => {
+                push(task, format!("官方 server.jar 补下载成功：{size} B"));
+                vanilla_error.clear();
+            }
+            Err(error) => {
+                vanilla_error = error.clone();
+                push(task, format!("官方 server.jar 补下载仍失败：{error}"));
+            }
+        }
+    }
+
     // ---- 6. 写启动配置（0.5.1：与面板数据双向绑定，绝不覆盖已有配置）----
     // 旧实现无条件 write_server_properties(..., 25565, ...)，会把面板分配的
     // 端口和玩家手改的 server.properties 全部冲掉，是「面板与配置不同步」的
@@ -540,7 +730,13 @@ fn run_setup(
             push(task, format!("校验通过：jar={}, 主类={}", layout.jar.display(), layout.main_class));
         }
         Err(error) => {
-            return Err(format!("搭建完成但启动校验未通过：{error}"));
+            let mut message = format!("搭建完成但启动校验未通过：{error}");
+            if !vanilla_error.is_empty() {
+                message.push_str(&format!(
+                    "\n官方 server.jar 下载失败原因：{vanilla_error}\n                     再点一次「开始搭建」即可只补下载缺失文件（已下载部分会从断点续传，不会重装 Fabric）。"
+                ));
+            }
+            return Err(message);
         }
     }
     push(task, "搭建完成！回到实例卡片点「启动」即可开服（此后全程离线，不再需要联网）。".to_owned());
@@ -609,7 +805,7 @@ fn fetch_server_jar(
 ) -> Result<u64, String> {
     let task_for_progress = Arc::clone(task);
     let mut last_reported = 0_u64;
-    let size = net::fetch_file_resumable(url, dest, expected, 600, 8, move |have| {
+    let size = net::fetch_file_resumable(url, dest, expected, 1800, 10, move |have| {
         // 大文件下载期间每 4 MB 向搭建日志报一次进度，面板能实时看到。
         if have >= last_reported + 4 * 1024 * 1024 {
             last_reported = have;
@@ -640,6 +836,15 @@ fn download_vanilla_server(task: &Arc<Mutex<Task>>, dir: &Path, game: &str) -> R
                 size.unwrap_or(0) / (1024 * 1024)
             ));
             sources.push((url, sha1.clone(), size));
+            // 0.9.2：piston-data 在部分网络下 TLS 会被重置，旧 CDN
+            // launcher.mojang.com 走同一份对象存储，成功率更高。
+            if let Some(hash) = sha1.clone() {
+                sources.push((
+                    format!("https://launcher.mojang.com/v1/objects/{hash}/server.jar"),
+                    Some(hash.clone()),
+                    size,
+                ));
+            }
             // 官方源失败时换镜像，但哈希仍用官方清单里的那一份。
             sources.push((mirror_server_url(game), sha1, size));
         }

@@ -769,7 +769,19 @@ fn fabric_fail(console: &Arc<Mutex<Console>>, error: String) -> Result<(), Strin
         if dir.exists() {
             return Err(format!("所选位置已存在同名目录：{}", dir.display()));
         }
-        fs::create_dir_all(dir.join("logs")).map_err(|e| format!("创建实例目录失败：{e}"))?;
+        fs::create_dir_all(dir.join("logs")).map_err(|e| {
+            // Android 10+ 分区存储：/storage/emulated/0 下只能写自己的目录，
+            // 除非应用拿到「所有文件访问权限」（MANAGE_EXTERNAL_STORAGE）。
+            let text = e.to_string();
+            if text.contains("os error 1") || text.contains("os error 13") {
+                format!(
+                    "创建实例目录失败：{text}（系统不允许写 {}；请在手机设置里给本应用开启「所有文件访问权限」，或改选「应用外部目录」）",
+                    dir.parent().map(|p| p.display().to_string()).unwrap_or_default()
+                )
+            } else {
+                format!("创建实例目录失败：{text}")
+            }
+        })?;
         let pick = self.allocate_ports(request.game_port)?;
         // 0.2.8：引擎与版本在创建时固化进 node.json，后续启动不再看节点级开关。
         let fabric = crate::fabric::is_fabric(&request.engine);
@@ -816,7 +828,12 @@ fn fabric_fail(console: &Arc<Mutex<Console>>, error: String) -> Result<(), Strin
             autostart: request.autostart,
             created: now_secs(),
             engine: if fabric {
-                crate::fabric::FABRIC_ENGINE.to_owned()
+                let requested = request.engine.trim().to_ascii_lowercase();
+                if requested.is_empty() {
+                    crate::fabric::FABRIC_ENGINE.to_owned()
+                } else {
+                    requested
+                }
             } else {
                 crate::fabric::HORIZON_ENGINE.to_owned()
             },

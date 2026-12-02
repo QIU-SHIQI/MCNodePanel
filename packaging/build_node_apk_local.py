@@ -32,6 +32,9 @@ FRPC_URL = (
     "https://nya.globalslb.net/natfrp/client/frpc/0.51.0-sakura-15.1/frpc_linux_arm64_noupx"
 )
 FRPC_SHA256 = "ca9d98fa75cb138b7f2320175812664cf6c0c6ce758efd060f01a37ec6264bd7"
+INSTALLER_URL = "https://maven.fabricmc.net/net/fabricmc/fabric-installer/1.1.2/fabric-installer-1.1.2.jar"
+INSTALLER_SHA256 = "61e035bf7bf70153e127440ce34de47c9036f0a2d0c65d1529454bd35ceefe4f"
+INSTALLER_CACHE = WORKSPACE / "work" / "fabric-installer-1.1.2.jar"
 FINGERPRINT = WORKSPACE / "work" / "mc-node-android.sha256"
 BUILD_TOOLS = SDK / "build-tools" / "35.0.0"
 ANDROID_JAR = SDK / "platforms" / "android-35" / "android.jar"
@@ -73,6 +76,27 @@ def ensure_frpc() -> Path:
     if digest != FRPC_SHA256:
         sys.exit(f"frpc 校验失败：期望 {FRPC_SHA256}，实际 {digest}")
     return FRPC_CACHE
+
+
+def ensure_installer() -> Path:
+    """Return a SHA-256 verified Fabric Installer jar.
+
+    Clean clones do not contain the binary jar. Prefer a local copy, then the
+    work cache, otherwise download the official 1.1.2 jar from Fabric Maven.
+    """
+    for candidate in (BUNDLED_INSTALLER, INSTALLER_CACHE):
+        if candidate.exists():
+            digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
+            if digest == INSTALLER_SHA256:
+                return candidate
+            print(f"fabric installer 哈希不符，忽略 {candidate}（{digest[:12]}…）")
+    print(f"下载 Fabric Installer：{INSTALLER_URL}")
+    INSTALLER_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    urllib.request.urlretrieve(INSTALLER_URL, INSTALLER_CACHE)
+    digest = hashlib.sha256(INSTALLER_CACHE.read_bytes()).hexdigest()
+    if digest != INSTALLER_SHA256:
+        sys.exit(f"Fabric Installer 校验失败：期望 {INSTALLER_SHA256}，实际 {digest}")
+    return INSTALLER_CACHE
 
 
 def ensure_dir(path: Path) -> Path:
@@ -166,7 +190,7 @@ def read_version():
 
 
 VERSION_NAME, VERSION_CODE = read_version()
-OUTPUT = ROOT / "output" / f"mc-node-{VERSION_NAME}.apk"
+OUTPUT = ROOT / "output" / f"mc-node-shell-{VERSION_NAME}.apk"
 
 
 # 0.5.0：源码指纹。Rust 源码或面板资源有任何变化就自动强制全量重编，
@@ -558,7 +582,7 @@ def build_assets():
 
     # 0.5.2：官方 Fabric Installer 1.1.2 随包，在线搭建时直接调用，
     # 不再依赖已下线的 meta /server/json 端点与不稳定的 installer 下载。
-    shutil.copy2(BUNDLED_INSTALLER, assets / "fabric-installer.jar")
+    shutil.copy2(ensure_installer(), assets / "fabric-installer.jar")
     print(f"assets/fabric-installer.jar: {(assets / 'fabric-installer.jar').stat().st_size} bytes")
 
     # 0.2.8：JRE 包先拷，避免 MC_NODE_SKIP_RESOURCES 提前 return 时漏打包。
