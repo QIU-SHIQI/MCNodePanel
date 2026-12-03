@@ -2,7 +2,7 @@
 
 在 Android 手机上运行的 Minecraft 服务端节点面板：一个 APK 同时提供 **Jetpack Compose 手机原生界面** 和 **浏览器面板**，支持 Fabric / Paper / Purpur / Vanilla 等 Java 服务端在线搭建，以及 Horizon / Pumpkin Rust 引擎、多实例管理、模组下载与樱花内网穿透。
 
-当前发布版本：**1.0.0**（versionCode 26）。
+当前版本：**1.0.1**（versionCode 27）。
 
 ## 下载
 
@@ -10,12 +10,12 @@
 
 | 项目 | 值 |
 |---|---|
-| 文件 | `mc-node-1.0.0.apk` |
-| 版本 | 1.0.0（versionCode 26） |
-| 大小 | 284,381,399 字节（约 271 MiB） |
-| SHA-256 | `53506fc81aada0ec1ce940ff1d7d82cd7a23917cd59c6b8aa93bd0e3766242d8` |
+| 文件 | `mc-node-1.0.1.apk`（源码仓库；安装包见下方 Release） |
+| 版本 | 1.0.1（versionCode 27） |
 | 包名 | `com.mcserver.node.compose` |
 | 最低系统 | Android 8.0（API 26），arm64-v8a |
+
+1.0.1 安装包：[GitHub Release v1.0.1](https://github.com/QIU-SHIQI/MCNodePanel/releases/tag/v1.0.1)。
 
 > 发布包只发布 Compose 原生版。旧 WebView 壳改名为「MC Node 旧壳」，仅作兼容参考，不再作为正式安装包。
 
@@ -51,6 +51,7 @@
 - 樱花内网穿透：TCP / UDP 隧道，普通 / 青铜 / 白银节点分档，支持局域网地址、多隧道公网地址与一键复制域名地址。
 - 主题：浅色 / 深色 / 跟随系统，主色、面板与卡片背景及透明度可调。
 - 手机原生：下拉刷新、前台保活、电池优化豁免、Wi-Fi/移动网络切换自动更新局域网地址、动态权限与共享存储适配。
+- API Key（1.0.1）：可选启用，启用后 `/api/*` 需带 `X-API-Key` / `Bearer` / `?api_key=`，方便 AI 与脚本安全地控制、查询节点。详见 [docs/API.md](docs/API.md)。
 
 ## 从 GitHub 下载后修改 / 构建
 
@@ -85,7 +86,7 @@ cd MCNodePanel
 
 ## 版本规则
 
-三段式 `主.次.修订`，修订位 0-9 逐位递增，满 9 进次位：`0.9.6 → 0.9.7 → … → 0.9.9 → 1.0.0`。每次发布只 +1，不跳位。
+三段式 `主.次.修订`，修订位 0-9 逐位递增，满 9 进次位：`0.9.6 → 0.9.7 → … → 1.0.0 → 1.0.1`。每次发布只 +1，不跳位。
 
 版本号需同步：
 

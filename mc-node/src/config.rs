@@ -24,6 +24,8 @@ pub struct NodeConfig {
     pub autostart: bool,
     /// 0.2.8：Fabric（Java 版）实例的 -Xmx 上限，单位 MB。
     pub jvm_xmx_mb: u32,
+    /// 1.0.1：可选 API Key。空 = 免鉴权（保持旧行为）；非空时 /api/* 必须带密钥。
+    pub api_key: String,
 }
 
 impl Default for NodeConfig {
@@ -37,6 +39,7 @@ impl Default for NodeConfig {
             engine: "horizon".into(),
             autostart: true,
             jvm_xmx_mb: 1536,
+            api_key: String::new(),
         }
     }
 }
@@ -85,14 +88,16 @@ impl NodeConfig {
                 config.jvm_xmx_mb = value as u32;
             }
         }
+        // 1.0.1：旧 node.toml 没有 api_key，保持免鉴权。
+        if let Some(value) = table.get("api_key").and_then(Value::as_str) {
+            config.api_key = value.trim().to_owned();
+        }
         config
     }
 
     pub fn to_toml(&self) -> String {
-        // 0.2.2 起不再写出 token 字段（面板免鉴权）。
-        // 如需恢复鉴权，在 NodeConfig 中加回 token 字段并在此写出。
         format!(
-            "# MC Node 配置（0.2.2 起面板免令牌）\n\
+            "# MC Node 配置（api_key 为空 = 免鉴权；设置后 /api/* 需带密钥）\n\
              bind = \"{}\"\n\
              data_dir = \"{}\"\n\
              server_bin = \"{}\"\n\
@@ -100,7 +105,8 @@ impl NodeConfig {
              resources_dir = \"{}\"\n\
              engine = \"{}\"\n\
              autostart = {}\n\
-             jvm_xmx_mb = {}\n",
+             jvm_xmx_mb = {}\n\
+             api_key = \"{}\"\n",
             escape(&self.bind),
             escape(&self.data_dir),
             escape(&self.server_bin),
@@ -109,6 +115,7 @@ impl NodeConfig {
             escape(&self.engine),
             self.autostart,
             self.jvm_xmx_mb,
+            escape(&self.api_key),
         )
     }
 }

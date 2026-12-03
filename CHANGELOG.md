@@ -1,5 +1,12 @@
 # 更新日志
 
+## 1.0.1
+
+- 新增可选 **API Key**：设置后所有 `/api/*` 必须携带 `X-API-Key`、`Authorization: Bearer` 或 `?api_key=`，未设置时保持免鉴权。
+- 手机 App「设置 → API Key」与浏览器面板「设置 → API Key」都能生成 / 自定义 / 复制 / 清除密钥；面板与原生请求统一自动带密钥。
+- 密钥持久化到 `node.toml`；改密钥或清除需提供当前密钥；`GET /api/auth/status` 只返回脱敏摘要。
+- 新增 [docs/API.md](docs/API.md)：端点清单、curl 示例与 AI 调用建议。
+
 ## 1.0.0
 
 - 「复制地址」改为复制樱花域名形式（如 `frp-net.com:49659`）：隧道公网地址按端口匹配，域名地址优先；手机与浏览器一致。

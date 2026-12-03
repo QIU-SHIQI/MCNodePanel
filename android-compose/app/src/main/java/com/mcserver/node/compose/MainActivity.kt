@@ -123,6 +123,7 @@ class MainActivity : ComponentActivity() {
         // 前后台保活：先挂前台通知，再启动节点，降低被系统回收的概率。
         KeepAliveService.start(this)
         ThemeStore.load(this)
+        ApiKeyStore.load(this)
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             runCatching {
                 requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1001)

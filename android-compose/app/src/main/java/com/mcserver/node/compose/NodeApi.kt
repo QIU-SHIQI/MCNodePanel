@@ -39,6 +39,10 @@ object NodeApi {
 
     suspend fun call(method: String, path: String, body: String? = null): String = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(base + path)
+        // 1.0.1：节点启用 API Key 后，App 的所有请求统一带密钥。
+        if (ApiKeyStore.value.isNotBlank()) {
+            request.header("X-API-Key", ApiKeyStore.value)
+        }
         when (method.uppercase()) {
             "GET" -> request.get()
             "DELETE" -> request.delete((body ?: "{}").toRequestBody(mediaJson))
@@ -65,6 +69,33 @@ object NodeApi {
     suspend fun delete(path: String, body: JSONObject = JSONObject()) = json("DELETE", path, body.toString())
 
     fun encode(value: String): String = java.net.URLEncoder.encode(value, "UTF-8")
+}
+
+/** 1.0.1：API Key 本地存储。密钥本体保存在 SharedPreferences，不写进日志。 */
+object ApiKeyStore {
+    private const val PREFS = "mcnode_api_key_prefs"
+    private const val KEY = "api_key"
+
+    @Volatile
+    var value: String = ""
+        private set
+
+    fun load(context: Context) {
+        value = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY, "") ?: ""
+    }
+
+    fun save(context: Context, key: String) {
+        value = key
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY, key).apply()
+    }
+
+    fun clear(context: Context) {
+        value = ""
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(KEY).apply()
+    }
 }
 
 /**

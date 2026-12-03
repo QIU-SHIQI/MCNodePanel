@@ -85,6 +85,15 @@ fun PanelScreen(onBack: () -> Unit) {
                     webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
+                            // 1.0.1：把 App 保存的密钥同步进 WebView 的 localStorage，
+                            // 让内嵌面板与原生页面共用同一个 API Key。
+                            if (ApiKeyStore.value.isNotBlank()) {
+                                val quoted = org.json.JSONObject.quote(ApiKeyStore.value)
+                                view?.evaluateJavascript(
+                                    "try{localStorage.setItem('mcnode_api_key',$quoted)}catch(e){}",
+                                    null
+                                )
+                            }
                             canGoBack = view?.canGoBack() == true
                             title = view?.title?.takeIf { it.isNotBlank() } ?: "浏览器面板"
                         }
@@ -105,7 +114,13 @@ fun PanelScreen(onBack: () -> Unit) {
                             }
                         }
                     }
-                    loadUrl(NodeApi.base + "/")
+                    val key = ApiKeyStore.value
+                    val panelUrl = if (key.isBlank()) {
+                        NodeApi.base + "/"
+                    } else {
+                        NodeApi.base + "/?api_key=" + java.net.URLEncoder.encode(key, "UTF-8")
+                    }
+                    loadUrl(panelUrl)
                 }.also { webView = it }
             }
         )

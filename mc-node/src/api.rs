@@ -10,7 +10,34 @@ use crate::panel;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub fn handle(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
-    with_cors(dispatch(shared, request))
+    // 1.0.1：密钥未设置时完全保持旧行为；设置后所有 /api/* 都要校验。
+    // 密钥管理端点自身豁免全局校验，由各自的处理逻辑要求「旧密钥」，避免被未授权重置。
+    let response = if request.path.starts_with("/api/") && !auth_exempt(request) {
+        let configured = match lock_state(shared) {
+            Ok(state) => state.config.api_key.clone(),
+            Err(response) => return with_cors(response),
+        };
+        if !configured.is_empty() && !crate::api_key::matches(request, &configured) {
+            Response::error(
+                401,
+                "API Key 无效或缺失：请用 Authorization: Bearer <key>、X-API-Key 头或 ?api_key= 参数",
+            )
+        } else {
+            dispatch(shared, request)
+        }
+    } else {
+        dispatch(shared, request)
+    };
+    with_cors(response)
+}
+
+/// 密钥管理端点与预检请求不走全局校验，但改密钥时仍会单独校验旧密钥。
+fn auth_exempt(request: &Request) -> bool {
+    request.method == "OPTIONS"
+        || (request.method == "GET" && request.path == "/api/auth/status")
+        || (request.method == "POST" && request.path == "/api/auth/key")
+        || (request.method == "POST" && request.path == "/api/auth/key/regenerate")
+        || (request.method == "DELETE" && request.path == "/api/auth/key")
 }
 
 fn with_cors(mut response: Response) -> Response {
@@ -19,7 +46,7 @@ fn with_cors(mut response: Response) -> Response {
         .push(("Access-Control-Allow-Origin".into(), "*".into()));
     response.headers.push((
         "Access-Control-Allow-Headers".into(),
-        "Authorization, Content-Type".into(),
+        "Authorization, Content-Type, X-API-Key".into(),
     ));
     response.headers.push((
         "Access-Control-Allow-Methods".into(),
@@ -81,6 +108,103 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
         .collect();
 
     match parts.as_slice() {
+        // 1.0.1：API Key 状态查询（不回显完整密钥，便于面板判断是否已启用）。
+        ["api", "auth", "status"] if request.method == "GET" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            let configured = !state.config.api_key.is_empty();
+            let hint = crate::api_key::hint(&state.config.api_key);
+            Response::json(
+                200,
+                &crate::json! {
+                    "configured" => configured,
+                    "hint" => hint.as_str(),
+                    "version" => crate::VERSION,
+                },
+            )
+        }
+
+        // 1.0.1：设置 / 更换 API Key。body 可带 {"key": "..."}；留空则自动生成。
+        // 已配置密钥时，必须带当前密钥才能改动。
+        ["api", "auth", "key"] if request.method == "POST" => {
+            let parsed = json::parse(&request.body).unwrap_or(Json::Null);
+            let requested = field(&parsed, "key").unwrap_or_default();
+            let mut state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            let current = state.config.api_key.clone();
+            if !current.is_empty() && !crate::api_key::matches(request, &current) {
+                return Response::error(401, "修改 API Key 需要先提供当前密钥");
+            }
+            let key = if requested.trim().is_empty() {
+                crate::api_key::generate()
+            } else {
+                requested.trim().to_owned()
+            };
+            if !crate::api_key::valid_format(&key) {
+                return Response::error(400, "密钥需 12-256 字符且不含控制字符");
+            }
+            state.config.api_key = key.clone();
+            if let Err(error) = state.save_config() {
+                return Response::error(500, &format!("保存配置失败: {error}"));
+            }
+            let hint = crate::api_key::hint(&key);
+            Response::json(
+                200,
+                &crate::json! {
+                    "ok" => true,
+                    "key" => key.as_str(),
+                    "hint" => hint.as_str(),
+                },
+            )
+        }
+
+        // 1.0.1：重新生成 API Key（必须带当前密钥）。
+        ["api", "auth", "key", "regenerate"] if request.method == "POST" => {
+            let mut state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            let current = state.config.api_key.clone();
+            if !current.is_empty() && !crate::api_key::matches(request, &current) {
+                return Response::error(401, "重新生成 API Key 需要先提供当前密钥");
+            }
+            let key = crate::api_key::generate();
+            state.config.api_key = key.clone();
+            if let Err(error) = state.save_config() {
+                return Response::error(500, &format!("保存配置失败: {error}"));
+            }
+            let hint = crate::api_key::hint(&key);
+            Response::json(
+                200,
+                &crate::json! {
+                    "ok" => true,
+                    "key" => key.as_str(),
+                    "hint" => hint.as_str(),
+                },
+            )
+        }
+
+        // 1.0.1：清除 API Key，恢复免鉴权（必须带当前密钥）。
+        ["api", "auth", "key"] if request.method == "DELETE" => {
+            let mut state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            let current = state.config.api_key.clone();
+            if !current.is_empty() && !crate::api_key::matches(request, &current) {
+                return Response::error(401, "清除 API Key 需要先提供当前密钥");
+            }
+            state.config.api_key.clear();
+            if let Err(error) = state.save_config() {
+                return Response::error(500, &format!("保存配置失败: {error}"));
+            }
+            Response::json(200, &crate::json! { "ok" => true, "configured" => false })
+        }
+
         ["api", "status"] if request.method == "GET" => {
             let mut state = match lock_state(shared) {
                 Ok(state) => state,

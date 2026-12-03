@@ -2,6 +2,7 @@
 //! 单进程、零外部依赖、无异步运行时，可用 rustc 直接交叉编译到 Android。
 
 mod api;
+mod api_key;
 mod backup;
 mod compat;
 mod config;
@@ -37,7 +38,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const VERSION: &str = "1.0.0";
+pub const VERSION: &str = "1.0.1";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -104,8 +105,13 @@ fn main() {
         .unwrap_or_else(|_| "0.0.0.0:8081".parse().unwrap());
     // 0.5.6：内网穿透随节点自启（配置里勾了才有动作，失败只写 stderr）。
     let tunnel_root = state.root.clone();
+    let auth_note = if state.config.api_key.is_empty() {
+        "免鉴权（可在设置里启用 API Key）"
+    } else {
+        "API Key 已启用"
+    };
     let shared = Arc::new(Mutex::new(state));
-    println!("[mc-node] 面板已启动: http://{bind}/  （免令牌，局域网可直接访问）");
+    println!("[mc-node] 面板已启动: http://{bind}/  （{auth_note}）");
     tunnel::autostart(&tunnel_root);
 
     // 0.5.0：进程守护。默认情况下实例被 mod 的 System.exit 停掉后自动拉起，

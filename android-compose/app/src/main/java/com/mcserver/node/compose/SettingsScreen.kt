@@ -63,6 +63,8 @@ fun SettingsScreen(
     val hasToken = remember { mutableStateOf(false) }
     val account = remember { mutableStateOf("") }
     val autostart = remember { mutableStateOf(true) }
+    val apiKeyInput = remember { mutableStateOf("") }
+    val apiKeyState = remember { mutableStateOf("读取中…") }
 
     fun loadTunnel() {
         scope.launch {
@@ -91,9 +93,32 @@ fun SettingsScreen(
         }
     }
 
-    LaunchedEffect(Unit) { loadTunnel() }
+    fun loadApiKey() {
+        scope.launch {
+            try {
+                val data = withContext(Dispatchers.IO) { NodeApi.get("/api/auth/status") }
+                val configured = data.optBoolean("configured", false)
+                apiKeyState.value = if (configured) {
+                    "已启用 ${data.optString("hint", "")}" +
+                        if (ApiKeyStore.value.isNotBlank()) "（本机已保存）" else "（本机未保存，请填入密钥）"
+                } else {
+                    "未启用：局域网内任何人都能控制节点，建议生成密钥。"
+                }
+            } catch (e: Exception) {
+                apiKeyState.value = "读取状态失败：${e.message}"
+            }
+        }
+    }
 
-    PullRefreshBox(onRefresh = { loadTunnel() }) {
+    LaunchedEffect(Unit) {
+        loadTunnel()
+        loadApiKey()
+    }
+
+    PullRefreshBox(onRefresh = {
+        loadTunnel()
+        loadApiKey()
+    }) {
     ScrollColumn {
         Text("设置", style = MaterialTheme.typography.titleLarge)
 
@@ -329,6 +354,72 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
+        SectionCard("API Key（AI 控制）") {
+            Text(apiKeyState.value, style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(apiKeyInput.value, { apiKeyInput.value = it },
+                label = { Text("自定义密钥，留空则自动生成") },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    scope.launch {
+                        try {
+                            val body = JSONObject()
+                            if (apiKeyInput.value.isNotBlank()) {
+                                body.put("key", apiKeyInput.value.trim())
+                            }
+                            val data = withContext(Dispatchers.IO) { NodeApi.post("/api/auth/key", body) }
+                            ApiKeyStore.save(context, data.optString("key", ""))
+                            apiKeyInput.value = ""
+                            toast("API Key 已保存，点「复制」给 AI 使用")
+                            loadApiKey()
+                        } catch (e: Exception) {
+                            toast("保存失败：${e.message}")
+                        }
+                    }
+                }, Modifier.weight(1f)) { Text("保存") }
+                Button(onClick = {
+                    scope.launch {
+                        try {
+                            val data = withContext(Dispatchers.IO) { NodeApi.post("/api/auth/key/regenerate") }
+                            ApiKeyStore.save(context, data.optString("key", ""))
+                            apiKeyInput.value = ""
+                            toast("已生成新 API Key")
+                            loadApiKey()
+                        } catch (e: Exception) {
+                            toast("生成失败：${e.message}")
+                        }
+                    }
+                }, Modifier.weight(1f)) { Text("生成") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    if (ApiKeyStore.value.isBlank()) {
+                        toast("本机未保存密钥，请先保存或生成")
+                    } else {
+                        clipboard.setText(AnnotatedString(ApiKeyStore.value))
+                        toast("API Key 已复制")
+                    }
+                }, Modifier.weight(1f)) { Text("复制") }
+                Button(onClick = {
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { NodeApi.delete("/api/auth/key") }
+                            ApiKeyStore.clear(context)
+                            toast("已清除 API Key，恢复免鉴权")
+                            loadApiKey()
+                        } catch (e: Exception) {
+                            toast("清除失败：${e.message}")
+                        }
+                    }
+                }, Modifier.weight(1f)) { Text("清除") }
+            }
+            Text("AI 调用：curl -H \"X-API-Key: 密钥\" http://局域网IP:8081/api/status",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
         SectionCard("运行状态") {
             Text(bootLog, style = MaterialTheme.typography.bodyMedium)
             Text("随包 Java 17 / 21 / 25、Fabric Installer 与下载桥，可在面板里新建 Java 服务器。",
@@ -343,7 +434,7 @@ fun SettingsScreen(
             Button(onClick = reload, Modifier.fillMaxWidth()) { Text("刷新数据") }
         }
 
-        Text("MC Node Panel · Compose 原生版 1.0.0", style = MaterialTheme.typography.labelSmall,
+        Text("MC Node Panel · Compose 原生版 1.0.1", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     }

@@ -26,6 +26,25 @@
     return document.getElementById(id);
   }
 
+  // 1.0.1：API Key 只存在本机（浏览器 localStorage / App 内 WebView），节点侧存 node.toml。
+  var API_KEY_STORE = 'mcnode_api_key';
+  function getApiKey() {
+    try {
+      var stored = window.localStorage.getItem(API_KEY_STORE) || '';
+      if (stored) { return stored; }
+      // App 内 WebView 首次加载时把密钥放在 URL 里带进来，随后写入 localStorage。
+      var fromUrl = new URLSearchParams(window.location.search).get('api_key') || '';
+      if (fromUrl) { setApiKey(fromUrl); }
+      return fromUrl;
+    } catch (error) { return ''; }
+  }
+  function setApiKey(value) {
+    try {
+      if (value) { window.localStorage.setItem(API_KEY_STORE, value); }
+      else { window.localStorage.removeItem(API_KEY_STORE); }
+    } catch (error) { /* 隐私模式下忽略，用户仍可手动输入密钥 */ }
+  }
+
   function show(node) {
     if (node) {
       node.classList.remove('hidden');
@@ -72,6 +91,10 @@
 
   async function api(method, path, body, asText) {
     var options = { method: method, headers: {} };
+    var savedKey = getApiKey();
+    if (savedKey) {
+      options.headers['X-API-Key'] = savedKey;
+    }
     if (body !== undefined && body !== null) {
       if (asText) {
         options.headers['Content-Type'] = 'text/plain; charset=utf-8';
@@ -91,6 +114,9 @@
     }
     if (!response.ok) {
       var message = data && data.error ? data.error : 'HTTP ' + response.status;
+      if (response.status === 401) {
+        message = 'API Key 无效或缺失：' + message;
+      }
       throw new Error(message);
     }
     return data;
@@ -1797,6 +1823,24 @@
     renderStatus(state.status || {});
   }
 
+  function refreshSettingsApiKey() {
+    var node = $('app-settings-apikey-state');
+    if (!node) {
+      return;
+    }
+    api('GET', '/api/auth/status').then(function (data) {
+      var local = getApiKey();
+      if (!data || !data.configured) {
+        node.textContent = '未启用：局域网内任何人都能控制节点，建议生成密钥。';
+      } else {
+        node.textContent = '已启用 ' + (data.hint || '')
+          + (local ? '（本机已保存）' : '（本机未保存，请填入密钥）');
+      }
+    }).catch(function (error) {
+      node.textContent = '读取状态失败：' + error.message;
+    });
+  }
+
   function openAppSettings() {
     var modal = $('app-settings');
     if (!modal) {
@@ -1807,6 +1851,7 @@
     var lan = (document.getElementById('lan-url').dataset.url || window.__lanUrl || '');
     $('app-settings-lan').textContent = lan || '未能获取局域网地址';
     $('app-settings-version').textContent = 'MC Node 面板 v' + ((state.status && state.status.version) || '-');
+    refreshSettingsApiKey();
     syncThemeControls();
     $('app-settings-tunnel').textContent = '读取登录状态…';
     var tokenInput = $('app-settings-token');
@@ -1900,6 +1945,49 @@
         }
       };
     }
+    $('app-settings-apikey-save').onclick = async function () {
+      var input = $('app-settings-apikey');
+      var value = input.value.trim();
+      try {
+        var data = await api('POST', '/api/auth/key', value ? { key: value } : {});
+        setApiKey(data.key);
+        input.value = '';
+        toast('API Key 已保存，请复制给 AI 使用');
+        openAppSettings();
+      } catch (error) {
+        toast('保存失败：' + error.message, true);
+      }
+    };
+    $('app-settings-apikey-generate').onclick = async function () {
+      try {
+        var data = await api('POST', '/api/auth/key/regenerate', {});
+        setApiKey(data.key);
+        $('app-settings-apikey').value = '';
+        toast('已生成新 API Key');
+        openAppSettings();
+      } catch (error) {
+        toast('生成失败：' + error.message, true);
+      }
+    };
+    $('app-settings-apikey-copy').onclick = function () {
+      var key = getApiKey();
+      if (!key) {
+        toast('本机未保存密钥，请先保存或生成', true);
+        return;
+      }
+      copyText(key);
+      toast('API Key 已复制');
+    };
+    $('app-settings-apikey-clear').onclick = async function () {
+      try {
+        await api('DELETE', '/api/auth/key', {});
+        setApiKey('');
+        toast('已清除 API Key，恢复免鉴权');
+        openAppSettings();
+      } catch (error) {
+        toast('清除失败：' + error.message, true);
+      }
+    };
     $('app-settings-login').onclick = async function () {
       var input = $('app-settings-token');
       if (this.dataset.mode === 'swap') {
