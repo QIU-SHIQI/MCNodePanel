@@ -414,6 +414,16 @@ fun SettingsScreen(
                         }
                     }
                 }, Modifier.weight(1f)) { Text("清除") }
+                Button(onClick = {
+                    if (apiKeyInput.value.isBlank()) {
+                        toast("请先填入已有密钥")
+                    } else {
+                        ApiKeyStore.save(context, apiKeyInput.value.trim())
+                        apiKeyInput.value = ""
+                        toast("已在本机保存，可直接控制面板")
+                        loadApiKey()
+                    }
+                }, Modifier.weight(1f)) { Text("仅本机填入") }
             }
             Text("AI 调用：curl -H \"X-API-Key: 密钥\" http://局域网IP:8081/api/status",
                 style = MaterialTheme.typography.bodySmall,

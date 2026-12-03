@@ -1978,6 +1978,17 @@
       copyText(key);
       toast('API Key 已复制');
     };
+    $('app-settings-apikey-local').onclick = function () {
+      var value = $('app-settings-apikey').value.trim();
+      if (!value) {
+        toast('请先填入已有密钥', true);
+        return;
+      }
+      setApiKey(value);
+      $('app-settings-apikey').value = '';
+      toast('已在本机保存，可直接控制面板');
+      openAppSettings();
+    };
     $('app-settings-apikey-clear').onclick = async function () {
       try {
         await api('DELETE', '/api/auth/key', {});
