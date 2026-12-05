@@ -90,7 +90,7 @@
   }
 
   async function api(method, path, body, asText) {
-    var options = { method: method, headers: {} };
+    var options = { method: method, headers: { 'X-MCNode-UI': '1' } };
     var savedKey = getApiKey();
     if (savedKey) {
       options.headers['X-API-Key'] = savedKey;
@@ -3364,7 +3364,7 @@
   }
 
   function downloadEntry(item) {
-    var url = instanceBase() + '/download?path=' + encodeURIComponent(item.path);
+    var url = instanceBase() + '/download?ui=1&path=' + encodeURIComponent(item.path);
     var link = document.createElement('a');
     link.href = url;
     link.download = item.name;
@@ -4422,7 +4422,7 @@
 
   function downloadBackup(entry) {
     var link = document.createElement('a');
-    link.href = backupsRoot() + '/' + encodeURIComponent(entry.id) + '/download';
+    link.href = backupsRoot() + '/' + encodeURIComponent(entry.id) + '/download?ui=1';
     link.download = entry.id + '.zip';
     document.body.appendChild(link);
     link.click();

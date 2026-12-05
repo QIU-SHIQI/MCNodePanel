@@ -102,7 +102,7 @@ fun SettingsScreen(
                     "已启用 ${data.optString("hint", "")}" +
                         if (ApiKeyStore.value.isNotBlank()) "（本机已保存）" else "（本机未保存，请填入密钥）"
                 } else {
-                    "未启用：局域网内任何人都能控制节点，建议生成密钥。"
+                    "未启用：外部脚本可直接控制节点，建议生成密钥（浏览器与 App 始终免密钥）。"
                 }
             } catch (e: Exception) {
                 apiKeyState.value = "读取状态失败：${e.message}"
@@ -425,7 +425,7 @@ fun SettingsScreen(
                     }
                 }, Modifier.weight(1f)) { Text("仅本机填入") }
             }
-            Text("AI 调用：curl -H \"X-API-Key: 密钥\" http://局域网IP:8081/api/status",
+            Text("浏览器面板与本机 App 访问不需要密钥；密钥只用于外部 AI / 脚本调用。\nAI 示例：curl -H \"X-API-Key: 密钥\" http://局域网IP:8081/api/status",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -444,7 +444,7 @@ fun SettingsScreen(
             Button(onClick = reload, Modifier.fillMaxWidth()) { Text("刷新数据") }
         }
 
-        Text("MC Node Panel · Compose 原生版 1.0.1", style = MaterialTheme.typography.labelSmall,
+        Text("MC Node Panel · Compose 原生版 1.0.3", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     }

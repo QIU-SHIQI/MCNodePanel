@@ -10,9 +10,12 @@ use crate::panel;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub fn handle(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
-    // 1.0.1：密钥未设置时完全保持旧行为；设置后所有 /api/* 都要校验。
-    // 密钥管理端点自身豁免全局校验，由各自的处理逻辑要求「旧密钥」，避免被未授权重置。
-    let response = if request.path.starts_with("/api/") && !auth_exempt(request) {
+    // 1.0.3：API Key 只约束「外部脚本 / AI 调用」，本机面板与 App 免密钥。
+    // 面板 JS 带 X-MCNode-UI 头、下载走 ?ui=1，浏览器同源请求带 mcn_ui Cookie，
+    // 三者任一命中即视为可信 UI，跳过密钥校验。外部 curl / Python 不带这些标识，仍需密钥。
+    let ui = is_ui_request(request);
+    let need_auth = request.path.starts_with("/api/") && !auth_exempt(request) && !ui;
+    let response = if need_auth {
         let configured = match lock_state(shared) {
             Ok(state) => state.config.api_key.clone(),
             Err(response) => return with_cors(response),
@@ -20,7 +23,7 @@ pub fn handle(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
         if !configured.is_empty() && !crate::api_key::matches(request, &configured) {
             Response::error(
                 401,
-                "API Key 无效或缺失：请用 Authorization: Bearer <key>、X-API-Key 头或 ?api_key= 参数",
+                "API Key 无效或缺失：请用 Authorization: Bearer <key>、X-API-Key 头或 ?api_key= 参数；本机面板无需密钥。",
             )
         } else {
             dispatch(shared, request)
@@ -28,7 +31,18 @@ pub fn handle(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
     } else {
         dispatch(shared, request)
     };
-    with_cors(response)
+    let mut response = with_cors(response);
+    // 浏览器首次打开面板时种下会话 Cookie，之后同源请求（含文件下载）自动免鉴权。
+    if request.method == "GET"
+        && (request.path == "/" || request.path == "/index.html")
+        && response.status == 200
+    {
+        response.headers.push((
+            "Set-Cookie".into(),
+            "mcn_ui=1; Path=/; SameSite=Lax; Max-Age=2592000".into(),
+        ));
+    }
+    response
 }
 
 /// 密钥管理端点与预检请求不走全局校验，但改密钥时仍会单独校验旧密钥。
@@ -40,13 +54,36 @@ fn auth_exempt(request: &Request) -> bool {
         || (request.method == "DELETE" && request.path == "/api/auth/key")
 }
 
+/// 判断是否来自本机面板 / App（可信 UI），这类请求不需要 API Key。
+fn is_ui_request(request: &Request) -> bool {
+    if request
+        .header("x-mcnode-ui")
+        .map(|value| value.trim() == "1")
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    if request.param("ui").as_deref() == Some("1") {
+        return true;
+    }
+    if let Some(cookie) = request.header("cookie") {
+        if cookie
+            .split(';')
+            .any(|part| part.trim().starts_with("mcn_ui=1"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn with_cors(mut response: Response) -> Response {
     response
         .headers
         .push(("Access-Control-Allow-Origin".into(), "*".into()));
     response.headers.push((
         "Access-Control-Allow-Headers".into(),
-        "Authorization, Content-Type, X-API-Key".into(),
+        "Authorization, Content-Type, X-API-Key, X-MCNode-UI".into(),
     ));
     response.headers.push((
         "Access-Control-Allow-Methods".into(),

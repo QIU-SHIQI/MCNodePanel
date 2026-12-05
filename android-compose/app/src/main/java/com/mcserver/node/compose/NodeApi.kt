@@ -39,7 +39,8 @@ object NodeApi {
 
     suspend fun call(method: String, path: String, body: String? = null): String = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(base + path)
-        // 1.0.1：节点启用 API Key 后，App 的所有请求统一带密钥。
+        // 1.0.3：App 是本机面板，带 UI 标识即可免密钥；密钥仅用于外部 AI 脚本。
+        request.header("X-MCNode-UI", "1")
         if (ApiKeyStore.value.isNotBlank()) {
             request.header("X-API-Key", ApiKeyStore.value)
         }
