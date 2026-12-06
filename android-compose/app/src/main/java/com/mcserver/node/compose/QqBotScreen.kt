@@ -3,20 +3,32 @@ package com.mcserver.node.compose
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,12 +42,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
 
 /** QQ 官方机器人配置页（1.0.4）。合规、不封号，手机无需公网地址。 */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun QqBotScreen(toast: (String) -> Unit) {
     val context = LocalContext.current
@@ -44,6 +59,8 @@ fun QqBotScreen(toast: (String) -> Unit) {
     var detail by remember { mutableStateOf(QqOfficialEngine.detail) }
     var stats by remember { mutableIntStateOf(0) }
     var logVersion by remember { mutableIntStateOf(0) }
+    var showCreate by remember { mutableStateOf(false) }
+    var providerExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -105,15 +122,11 @@ fun QqBotScreen(toast: (String) -> Unit) {
         }
 
         SectionCard("① 创建机器人（扫码 / 添加到群）") {
-            Text("1. 打开 QQ 开放平台，用 QQ 扫码登录，创建机器人，记下 AppID 与 AppSecret。",
-                style = MaterialTheme.typography.bodySmall)
-            Text("2. 在机器人后台开通「群聊」能力，订阅 GROUP_AT_MESSAGE_CREATE（群 @ 消息）与 C2C_MESSAGE_CREATE（私聊）事件。",
-                style = MaterialTheme.typography.bodySmall)
-            Text("3. 在 QQ 群设置 → 群机器人 → 搜索你的机器人名称并添加（需群管理权限）；或在机器人后台用「添加到群」二维码让群主扫码授权。",
-                style = MaterialTheme.typography.bodySmall)
-            Text("4. 把 AppID / AppSecret 填到下面，点启动机器人，然后在群里 @它 说话即可。",
-                style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { openUrl("https://q.qq.com/") }) { Text("打开 QQ 开放平台 →") }
+            Button(onClick = { showCreate = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("创建机器人")
+            }
+            Text("扫码绑定 → 配置大模型 → 启动 → 群里 @机器人 即可。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             TextButton(onClick = { openUrl("https://bot.q.qq.com/wiki/develop/api-v2/") }) { Text("查看官方接入文档 →") }
         }
 
@@ -127,9 +140,25 @@ fun QqBotScreen(toast: (String) -> Unit) {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        SectionCard("③ 大模型（OpenAI 兼容）") {
+        SectionCard("③ 大模型（兼容主流厂商）") {
+            ExposedDropdownMenuBox(expanded = providerExpanded, onExpandedChange = { providerExpanded = it }) {
+                OutlinedTextField(
+                    value = cfg.provider, onValueChange = {}, readOnly = true,
+                    label = { Text("模型厂商（选后自动填地址与模型）") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(providerExpanded) },
+                    modifier = Modifier.fillMaxWidth().menuAnchor()
+                )
+                ExposedDropdownMenu(expanded = providerExpanded, onDismissRequest = { providerExpanded = false }) {
+                    QqOfficialEngine.PROVIDERS.forEach { preset ->
+                        DropdownMenuItem(text = { Text(preset.name) }, onClick = {
+                            cfg = cfg.copy(provider = preset.name, apiBase = preset.apiBase, model = preset.model)
+                            providerExpanded = false
+                        })
+                    }
+                }
+            }
             OutlinedTextField(cfg.apiBase, { cfg = cfg.copy(apiBase = it) },
-                label = { Text("API 地址，如 https://api.deepseek.com/v1") }, singleLine = true,
+                label = { Text("API 地址") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth())
             OutlinedTextField(cfg.apiKey, { cfg = cfg.copy(apiKey = it) },
                 label = { Text("API Key") }, singleLine = true,
@@ -180,5 +209,168 @@ fun QqBotScreen(toast: (String) -> Unit) {
 
         Text("内置指令：/help 帮助，/clear 清除当前会话记忆。官方机器人仅在你有管理权限的群生效。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+
+    if (showCreate) {
+        CreateBotDialog(
+            current = cfg,
+            onDismiss = { showCreate = false },
+            onSave = { botId, updated ->
+                cfg = updated.copy()
+                QqOfficialEngine.Store.save(context, cfg)
+                showCreate = false
+                toast("机器人「$botId」已保存，接着配置大模型并启动")
+            },
+            openUrl = ::openUrl
+        )
+    }
+}
+
+/**
+ * 「创建机器人」弹窗 —— 照搬 LangBot Cloud 同款布局：
+ * ① 选择消息平台类别（下拉）② 选择创建方式（扫码一键创建 / 手动创建）
+ * ③ 机器人 ID ④ 手机 QQ 扫码二维码 + 等待扫码确认 ⑤ 配置文件（可选）⑥ 取消 / 保存。
+ *
+ * 说明：扫码二维码指向 QQ 开放平台官方登录/创建页（真实可扫）。二维码本身不能像
+ * LangBot Cloud 那样把凭证自动回传到本机（那是它的私有云端服务），所以扫码后
+ * 在开放平台完成创建，把 AppID / AppSecret 回填到下方「配置文件」即可。
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun CreateBotDialog(
+    current: QqOfficialEngine.Config,
+    onDismiss: () -> Unit,
+    onSave: (String, QqOfficialEngine.Config) -> Unit,
+    openUrl: (String) -> Unit
+) {
+    val platforms = listOf("QQ 官方机器人(Websocket,推荐)", "QQ 官方机器人(Webhook)")
+    var expanded by remember { mutableStateOf(false) }
+    var platform by remember { mutableStateOf(platforms[0]) }
+    var scanMode by remember { mutableStateOf(true) }
+    var botId by remember { mutableStateOf("default") }
+    var appId by remember { mutableStateOf(current.appId) }
+    var appSecret by remember { mutableStateOf(current.appSecret) }
+    var showConfig by remember { mutableStateOf(false) }
+    var apiBase by remember { mutableStateOf(current.apiBase) }
+    var apiKey by remember { mutableStateOf(current.apiKey) }
+    var model by remember { mutableStateOf(current.model) }
+    var provider by remember { mutableStateOf(current.provider) }
+    var cfgExpanded by remember { mutableStateOf(false) }
+
+    // 二维码用标准二维码库预生成的图片资源（指向 QQ 开放平台），保证真实可扫。
+    val qrPainter = painterResource(id = R.drawable.qqbot_qr)
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text("创建机器人", style = MaterialTheme.typography.headlineSmall)
+
+                // ① 选择消息平台类别
+                Text("① 选择消息平台类别", style = MaterialTheme.typography.titleMedium)
+                Text("想把机器人接入到哪里？如 QQ、企业微信、飞书、Discord、Telegram 等。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
+                    OutlinedTextField(
+                        value = platform, onValueChange = {}, readOnly = true,
+                        label = { Text("消息平台类别") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+                        modifier = Modifier.fillMaxWidth().menuAnchor()
+                    )
+                    ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                        platforms.forEach {
+                            DropdownMenuItem(text = { Text(it) }, onClick = { platform = it; expanded = false })
+                        }
+                    }
+                }
+
+                // ② 选择创建方式
+                Text("选择创建方式", style = MaterialTheme.typography.titleSmall)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { scanMode = true }) {
+                    RadioButton(selected = scanMode, onClick = { scanMode = true })
+                    Text("扫码一键创建")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { scanMode = false }) {
+                    RadioButton(selected = !scanMode, onClick = { scanMode = false })
+                    Text("手动创建")
+                }
+
+                OutlinedTextField(botId, { botId = it }, label = { Text("机器人 ID") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                if (scanMode) {
+                    Text("请使用手机 QQ 扫码", style = MaterialTheme.typography.bodyMedium)
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Image(qrPainter, contentDescription = "QQ 开放平台二维码",
+                            modifier = Modifier.size(220.dp).clickable { openUrl("https://q.qq.com/") })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("等待扫码确认", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text("扫码后在 QQ 开放平台创建机器人，把 AppID / AppSecret 填入下方「配置文件」。",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    OutlinedTextField(appId, { appId = it }, label = { Text("AppID") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(appSecret, { appSecret = it }, label = { Text("AppSecret") },
+                        singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth())
+                }
+
+                // ⑤ 配置文件（可选）
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { showConfig = !showConfig }) {
+                    Text("② 配置文件", style = MaterialTheme.typography.titleMedium)
+                    Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(4.dp)) {
+                        Text("可选", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                    }
+                    TextButton(onClick = { showConfig = !showConfig }) { Text(if (showConfig) "收起" else "展开") }
+                }
+                if (showConfig) {
+                    ExposedDropdownMenuBox(expanded = cfgExpanded, onExpandedChange = { cfgExpanded = it }) {
+                        OutlinedTextField(
+                            value = provider, onValueChange = {}, readOnly = true,
+                            label = { Text("模型厂商") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(cfgExpanded) },
+                            modifier = Modifier.fillMaxWidth().menuAnchor()
+                        )
+                        ExposedDropdownMenu(expanded = cfgExpanded, onDismissRequest = { cfgExpanded = false }) {
+                            QqOfficialEngine.PROVIDERS.forEach { preset ->
+                                DropdownMenuItem(text = { Text(preset.name) }, onClick = {
+                                    provider = preset.name; apiBase = preset.apiBase; model = preset.model
+                                    cfgExpanded = false
+                                })
+                            }
+                        }
+                    }
+                    OutlinedTextField(apiBase, { apiBase = it }, label = { Text("大模型 API 地址") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(apiKey, { apiKey = it }, label = { Text("API Key") },
+                        singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(model, { model = it }, label = { Text("模型名") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onDismiss) { Text("取消") }
+                    Button(enabled = appId.isNotBlank() && appSecret.isNotBlank(), onClick = {
+                        val updated = current.copy(appId = appId, appSecret = appSecret,
+                            provider = provider, apiBase = apiBase, apiKey = apiKey, model = model)
+                        onSave(botId.ifBlank { "default" }, updated)
+                    }) { Text("保存") }
+                }
+            }
+        }
     }
 }

@@ -28,11 +28,22 @@ QQ 群 @机器人 ──► QQ 官方网关 ──WebSocket──► 手机 MC N
 
 ## 三、在 MC Node App 里配置
 
-打开手机 App 底部「QQ」页：
+打开手机 App 底部「QQ」页，点「创建机器人」会弹出与 LangBot 同款布局的向导：
+
+- **① 消息平台类别**：QQ 官方机器人（Websocket，推荐）。
+- **选择创建方式**：扫码一键创建（显示手机 QQ 可扫的二维码，指向 QQ 开放平台）/ 手动创建。
+- **机器人 ID**：默认 `default`。
+- **配置文件（可选）**：可一并填大模型参数。
+
+> 说明：二维码指向 QQ 开放平台官方登录/创建页，扫码后在网页完成创建，把 AppID / AppSecret 回填即可。二维码不能像 LangBot Cloud 那样把凭证自动回传本机（那是它的私有云端服务）。
+
+配置要点：
 
 1. **QQ 机器人凭证**：填 AppID、AppSecret。
-2. **大模型**：填 OpenAI 兼容接口地址（如 `https://api.deepseek.com/v1`）、API Key、模型名（如 `deepseek-chat`）、系统提示词、记忆轮数。
-   - 若接口已是完整 `/chat/completions` 地址，直接填也可以。
+2. **大模型**：从厂商下拉选择后会自动填好 API 地址与默认模型，再填 API Key 即可。
+   - 支持 OpenAI / DeepSeek / Kimi / 智谱 GLM / 通义千问 / MiniMax / Groq / 硅基流动 / Ollama / Google Gemini / Anthropic Claude / 自定义。
+   - 后端自动按协议适配：OpenAI 兼容走 `/chat/completions`，Gemini 走 `generateContent`，Claude 走 `/v1/messages`（含 `anthropic-version` 头）。
+   - 选「自定义」可手填任意 OpenAI 兼容地址（若已是完整 `/chat/completions` 地址直接填也可以）。
    - Ollama 等本地服务可填 `http://局域网IP:11434/v1`，Key 填任意非空字符串。
 3. **触发规则**：官方机器人天然只收到群内 @它的消息；私聊可开关。
 4. 点「保存配置」，再点「启动机器人」。状态显示「● 已连接」即成功。

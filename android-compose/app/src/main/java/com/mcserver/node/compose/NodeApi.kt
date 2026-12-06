@@ -76,14 +76,27 @@ object NodeApi {
 object ApiKeyStore {
     private const val PREFS = "mcnode_api_key_prefs"
     private const val KEY = "api_key"
+    private const val LOCKED = "locked"
 
     @Volatile
     var value: String = ""
         private set
 
+    // 1.0.5：锁定后禁止生成 / 清除 API Key（防误触），状态存本机。
+    @Volatile
+    var locked: Boolean = false
+        private set
+
     fun load(context: Context) {
-        value = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY, "") ?: ""
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        value = prefs.getString(KEY, "") ?: ""
+        locked = prefs.getBoolean(LOCKED, false)
+    }
+
+    fun setLocked(context: Context, value: Boolean) {
+        locked = value
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(LOCKED, value).apply()
     }
 
     fun save(context: Context, key: String) {

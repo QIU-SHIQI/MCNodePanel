@@ -390,12 +390,12 @@
         <p id="app-settings-apikey-state" class="muted">读取中…</p>
         <input id="app-settings-apikey" type="password" placeholder="输入自定义密钥，留空则自动生成" autocomplete="off">
         <div class="app-settings-row">
-          <button id="app-settings-apikey-save" class="primary" type="button">保存</button>
-          <button id="app-settings-apikey-generate" class="ghost" type="button">生成</button>
+          <button id="app-settings-apikey-generate" class="primary" type="button">生成</button>
           <button id="app-settings-apikey-copy" class="ghost" type="button">复制</button>
-          <button id="app-settings-apikey-local" class="ghost" type="button">仅本机填入</button>
           <button id="app-settings-apikey-clear" class="ghost" type="button">清除</button>
+          <button id="app-settings-apikey-lock" class="ghost" type="button">🔓 解锁</button>
         </div>
+        <p id="app-settings-apikey-lock-hint" class="muted">已解锁：可生成 / 清除。点「锁定」后禁止改动密钥。</p>
         <p class="muted">浏览器面板与本机 App 访问不需要密钥；密钥只用于外部 AI / 脚本调用。<br>AI 示例：<code>curl -H "X-API-Key: 密钥" http://局域网IP:8081/api/status</code></p>
       </section>
       <p id="app-settings-version" class="muted"></p>

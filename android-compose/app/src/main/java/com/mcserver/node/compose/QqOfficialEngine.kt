@@ -106,13 +106,31 @@ object QqOfficialEngine {
 
     fun isRunning(): Boolean = running.get()
 
+    /** 大模型厂商预设：选厂商后自动填 API 地址与默认模型。 */
+    data class ProviderPreset(val name: String, val apiBase: String, val model: String, val protocol: String)
+    val PROVIDERS = listOf(
+        ProviderPreset("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini", "openai"),
+        ProviderPreset("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", "openai"),
+        ProviderPreset("Kimi / 月之暗面", "https://api.moonshot.cn/v1", "moonshot-v1-8k", "openai"),
+        ProviderPreset("智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash", "openai"),
+        ProviderPreset("通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "openai"),
+        ProviderPreset("MiniMax", "https://api.minimax.chat/v1", "MiniMax-Text-01", "openai"),
+        ProviderPreset("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", "openai"),
+        ProviderPreset("硅基流动", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct", "openai"),
+        ProviderPreset("Ollama（本地）", "http://127.0.0.1:11434/v1", "qwen2.5:7b", "openai"),
+        ProviderPreset("Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-2.0-flash", "gemini"),
+        ProviderPreset("Anthropic Claude", "https://api.anthropic.com/v1", "claude-3-5-haiku-latest", "claude"),
+        ProviderPreset("自定义（OpenAI 兼容）", "", "", "openai")
+    )
+
     /** 完整配置（只存本机）。 */
     data class Config(
         val appId: String = "",
         val appSecret: String = "",
-        val apiBase: String = "https://api.openai.com/v1",
+        val provider: String = "DeepSeek",
+        val apiBase: String = "https://api.deepseek.com/v1",
         val apiKey: String = "",
-        val model: String = "gpt-4o-mini",
+        val model: String = "deepseek-chat",
         val systemPrompt: String = "你是一个友好的 QQ 群助手，用简洁中文回答问题。",
         val memoryRounds: Int = 6,
         val groupAtOnly: Boolean = true,
@@ -131,9 +149,10 @@ object QqOfficialEngine {
             config = Config(
                 appId = p.getString("app_id", "") ?: "",
                 appSecret = p.getString("app_secret", "") ?: "",
-                apiBase = p.getString("api_base", "https://api.openai.com/v1") ?: "https://api.openai.com/v1",
+                provider = p.getString("provider", "DeepSeek") ?: "DeepSeek",
+                apiBase = p.getString("api_base", "https://api.deepseek.com/v1") ?: "https://api.deepseek.com/v1",
                 apiKey = p.getString("api_key", "") ?: "",
-                model = p.getString("model", "gpt-4o-mini") ?: "gpt-4o-mini",
+                model = p.getString("model", "deepseek-chat") ?: "deepseek-chat",
                 systemPrompt = p.getString("prompt", "你是一个友好的 QQ 群助手，用简洁中文回答问题。") ?: "你是一个友好的 QQ 群助手，用简洁中文回答问题。",
                 memoryRounds = p.getInt("rounds", 6),
                 groupAtOnly = p.getBoolean("group_at_only", true),
@@ -147,6 +166,7 @@ object QqOfficialEngine {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putString("app_id", value.appId)
                 .putString("app_secret", value.appSecret)
+                .putString("provider", value.provider)
                 .putString("api_base", value.apiBase)
                 .putString("api_key", value.apiKey)
                 .putString("model", value.model)
@@ -411,32 +431,33 @@ object QqOfficialEngine {
                 return@withContext "已清除本会话记忆。"
             }
             val history = histories.getOrPut(user) { mutableListOf() }
-            val base = cfg.apiBase.trim().trimEnd('/')
-            val url = if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
-            val messages = org.json.JSONArray()
-            messages.put(JSONObject().put("role", "system").put("content", cfg.systemPrompt))
-            history.takeLast(cfg.memoryRounds * 2).forEach { (role, content) ->
-                messages.put(JSONObject().put("role", role).put("content", content))
+            val preset = PROVIDERS.firstOrNull { it.name == cfg.provider }
+            val protocol = preset?.protocol ?: detectProtocol(cfg.apiBase)
+
+            val requestData = when (protocol) {
+                "gemini" -> buildGemini(cfg, history, text)
+                "claude" -> buildClaude(cfg, history, text)
+                else -> buildOpenAi(cfg, history, text)
             }
-            messages.put(JSONObject().put("role", "user").put("content", text))
-            val body = JSONObject()
-                .put("model", cfg.model)
-                .put("messages", messages)
-                .put("stream", false)
-                .toString().toRequestBody(mediaJson)
-            val builder = Request.Builder().url(url)
-                .header("Content-Type", "application/json")
-            if (cfg.apiKey.isNotBlank()) builder.header("Authorization", "Bearer ${cfg.apiKey}")
-            http.newCall(builder.post(body).build()).execute().use { response: Response ->
+            val payload = requestData.first.toString().toRequestBody(mediaJson)
+            val builder = Request.Builder().url(requestData.second).header("Content-Type", "application/json")
+            requestData.third.forEach { (k, v) -> builder.header(k, v) }
+
+            http.newCall(builder.post(payload).build()).execute().use { response: Response ->
                 val responseText = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    log("AI HTTP ${response.code}: ${responseText.take(160)}")
+                    log("AI HTTP ${response.code}: ${responseText.take(200)}")
                     return@withContext null
                 }
-                val answer = JSONObject(responseText)
-                    .optJSONArray("choices")?.optJSONObject(0)
-                    ?.optJSONObject("message")?.optString("content", "").orEmpty()
-                if (answer.isBlank()) return@withContext null
+                val answer = when (protocol) {
+                    "gemini" -> parseGemini(responseText)
+                    "claude" -> parseClaude(responseText)
+                    else -> parseOpenAi(responseText)
+                }
+                if (answer.isBlank()) {
+                    log("AI 返回空内容：${responseText.take(200)}")
+                    return@withContext null
+                }
                 history += "user" to text
                 history += "assistant" to answer
                 while (history.size > cfg.memoryRounds * 2) history.removeAt(0)
@@ -446,6 +467,112 @@ object QqOfficialEngine {
             log("AI 调用失败：${e.message}")
             null
         }
+    }
+
+    /** 未匹配预设时按地址猜测协议。 */
+    private fun detectProtocol(base: String): String {
+        val b = base.lowercase()
+        return when {
+            b.contains("generativelanguage.googleapis.com") || b.contains("gemini") -> "gemini"
+            b.contains("api.anthropic.com") || b.contains("claude") -> "claude"
+            else -> "openai"
+        }
+    }
+
+    /** OpenAI 兼容：DeepSeek / Kimi / 智谱 / 通义 / MiniMax / Groq / Ollama / 硅基流动。 */
+    private fun buildOpenAi(cfg: Config, history: MutableList<Pair<String, String>>, text: String): Triple<JSONObject, String, List<Pair<String, String>>> {
+        val base = cfg.apiBase.trim().trimEnd('/')
+        val url = if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
+        val messages = org.json.JSONArray()
+        messages.put(JSONObject().put("role", "system").put("content", cfg.systemPrompt))
+        history.takeLast(cfg.memoryRounds * 2).forEach { (role, content) ->
+            messages.put(JSONObject().put("role", role).put("content", content))
+        }
+        messages.put(JSONObject().put("role", "user").put("content", text))
+        val body = JSONObject().put("model", cfg.model).put("messages", messages).put("stream", false)
+        val headers = mutableListOf<Pair<String, String>>()
+        if (cfg.apiKey.isNotBlank()) headers += "Authorization" to "Bearer ${cfg.apiKey}"
+        return Triple(body, url, headers)
+    }
+
+    private fun parseOpenAi(text: String): String {
+        val root = JSONObject(text)
+        root.optJSONArray("choices")?.optJSONObject(0)?.let { choice ->
+            choice.optJSONObject("message")?.optString("content", "")?.takeIf { it.isNotBlank() }?.let { return it }
+            choice.optString("text", "")?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        // 部分平台返回 {"response":"..."} 或 {"answer":"..."}
+        root.optString("response", "")?.takeIf { it.isNotBlank() }?.let { return it }
+        return root.optString("answer", "")
+    }
+
+    /** Google Gemini：v1beta/models/{model}:generateContent?key=... */
+    private fun buildGemini(cfg: Config, history: MutableList<Pair<String, String>>, text: String): Triple<JSONObject, String, List<Pair<String, String>>> {
+        var base = cfg.apiBase.trim().trimEnd('/')
+        if (base.contains(":generateContent")) base = base.substringBefore(":generateContent")
+        val model = cfg.model.trim().removePrefix("models/")
+        val url = if (base.endsWith("/models/$model")) "$base:generateContent" else "$base/models/$model:generateContent"
+        val contents = org.json.JSONArray()
+        // Gemini 没有 system role，把系统提示作为第一条 user 消息
+        val pairs = listOf("user" to cfg.systemPrompt) + history.takeLast(cfg.memoryRounds * 2) + ("user" to text)
+        pairs.forEach { (role, content) ->
+            contents.put(JSONObject().put("role", if (role == "assistant") "model" else "user")
+                .put("parts", org.json.JSONArray().put(JSONObject().put("text", content))))
+        }
+        val body = JSONObject().put("contents", contents)
+        val headers = mutableListOf<Pair<String, String>>()
+        if (cfg.apiKey.isNotBlank()) {
+            if (url.contains("?")) headers += "x-goog-api-key" to cfg.apiKey
+            else headers += "x-goog-api-key" to cfg.apiKey
+        }
+        return Triple(body, if (url.contains("?")) url else url, headers)
+    }
+
+    private fun parseGemini(text: String): String {
+        val root = JSONObject(text)
+        root.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")
+            ?.optJSONArray("parts")?.let { parts ->
+                val sb = StringBuilder()
+                for (i in 0 until parts.length()) {
+                    val part = parts.optJSONObject(i) ?: continue
+                    part.optString("text", "").let { if (it.isNotBlank()) sb.append(it) }
+                }
+                if (sb.isNotBlank()) return sb.toString()
+            }
+        return ""
+    }
+
+    /** Anthropic Claude：/v1/messages，需要 anthropic-version 头。 */
+    private fun buildClaude(cfg: Config, history: MutableList<Pair<String, String>>, text: String): Triple<JSONObject, String, List<Pair<String, String>>> {
+        var base = cfg.apiBase.trim().trimEnd('/')
+        if (base.endsWith("/messages")) base = base.removeSuffix("/messages")
+        val url = if (base.endsWith("/v1")) "$base/messages" else "$base/v1/messages"
+        val messages = org.json.JSONArray()
+        history.takeLast(cfg.memoryRounds * 2).forEach { (role, content) ->
+            messages.put(JSONObject().put("role", role).put("content", content))
+        }
+        messages.put(JSONObject().put("role", "user").put("content", text))
+        val body = JSONObject()
+            .put("model", cfg.model)
+            .put("messages", messages)
+            .put("system", cfg.systemPrompt)
+            .put("max_tokens", 2048)
+        val headers = mutableListOf<Pair<String, String>>("anthropic-version" to "2023-06-01")
+        if (cfg.apiKey.isNotBlank()) headers += "x-api-key" to cfg.apiKey
+        return Triple(body, url, headers)
+    }
+
+    private fun parseClaude(text: String): String {
+        val root = JSONObject(text)
+        root.optJSONArray("content")?.let { arr ->
+            val sb = StringBuilder()
+            for (i in 0 until arr.length()) {
+                val block = arr.optJSONObject(i) ?: continue
+                if (block.optString("type") == "text") sb.append(block.optString("text", ""))
+            }
+            if (sb.isNotBlank()) return sb.toString()
+        }
+        return root.optString("completion", "")
     }
 
     private suspend fun sendGroup(groupOpenid: String, msgId: String, content: String): Boolean = withContext(Dispatchers.IO) {

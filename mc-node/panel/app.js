@@ -45,6 +45,33 @@
     } catch (error) { /* 隐私模式下忽略，用户仍可手动输入密钥 */ }
   }
 
+  // 1.0.5：锁定状态只存本机，锁定后禁止生成 / 清除，防止误触或他人改动。
+  var API_KEY_LOCK_STORE = 'mcnode_api_key_locked';
+  function isApiKeyLocked() {
+    try { return window.localStorage.getItem(API_KEY_LOCK_STORE) === '1'; }
+    catch (error) { return false; }
+  }
+  function setApiKeyLocked(locked) {
+    try { window.localStorage.setItem(API_KEY_LOCK_STORE, locked ? '1' : '0'); }
+    catch (error) { /* 隐私模式忽略 */ }
+    syncApiKeyLockUi();
+  }
+  function syncApiKeyLockUi() {
+    var locked = isApiKeyLocked();
+    var generate = $('app-settings-apikey-generate');
+    var clear = $('app-settings-apikey-clear');
+    var input = $('app-settings-apikey');
+    var button = $('app-settings-apikey-lock');
+    var hint = $('app-settings-apikey-lock-hint');
+    if (generate) generate.disabled = locked;
+    if (clear) clear.disabled = locked;
+    if (input) input.disabled = locked;
+    if (button) button.textContent = locked ? '🔒 锁定中（点此解锁）' : '🔓 解锁';
+    if (hint) hint.textContent = locked
+      ? '已锁定：生成 / 清除已禁用，点「锁定中」解锁后可改动。'
+      : '已解锁：可生成 / 清除。点「解锁」按钮可锁定。';
+  }
+
   function show(node) {
     if (node) {
       node.classList.remove('hidden');
@@ -1831,6 +1858,7 @@
     if (!node) {
       return;
     }
+    syncApiKeyLockUi();
     api('GET', '/api/auth/status').then(function (data) {
       var local = getApiKey();
       if (!data || !data.configured) {
@@ -1948,25 +1976,18 @@
         }
       };
     }
-    $('app-settings-apikey-save').onclick = async function () {
+    $('app-settings-apikey-generate').onclick = async function () {
+      if (isApiKeyLocked()) { toast('已锁定，请先解锁', true); return; }
+      // 1.0.5：输入框有值则设为自定义密钥，留空则自动生成。
       var input = $('app-settings-apikey');
       var value = input.value.trim();
       try {
-        var data = await api('POST', '/api/auth/key', value ? { key: value } : {});
+        var data = value
+          ? await api('POST', '/api/auth/key', { key: value })
+          : await api('POST', '/api/auth/key/regenerate', {});
         setApiKey(data.key);
         input.value = '';
-        toast('API Key 已保存，请复制给 AI 使用');
-        openAppSettings();
-      } catch (error) {
-        toast('保存失败：' + error.message, true);
-      }
-    };
-    $('app-settings-apikey-generate').onclick = async function () {
-      try {
-        var data = await api('POST', '/api/auth/key/regenerate', {});
-        setApiKey(data.key);
-        $('app-settings-apikey').value = '';
-        toast('已生成新 API Key');
+        toast(value ? '自定义 API Key 已生成' : '已生成新 API Key');
         openAppSettings();
       } catch (error) {
         toast('生成失败：' + error.message, true);
@@ -1975,24 +1996,14 @@
     $('app-settings-apikey-copy').onclick = function () {
       var key = getApiKey();
       if (!key) {
-        toast('本机未保存密钥，请先保存或生成', true);
+        toast('本机未保存密钥，请先生成', true);
         return;
       }
       copyText(key);
       toast('API Key 已复制');
     };
-    $('app-settings-apikey-local').onclick = function () {
-      var value = $('app-settings-apikey').value.trim();
-      if (!value) {
-        toast('请先填入已有密钥', true);
-        return;
-      }
-      setApiKey(value);
-      $('app-settings-apikey').value = '';
-      toast('已在本机保存，可直接控制面板');
-      openAppSettings();
-    };
     $('app-settings-apikey-clear').onclick = async function () {
+      if (isApiKeyLocked()) { toast('已锁定，请先解锁', true); return; }
       try {
         await api('DELETE', '/api/auth/key', {});
         setApiKey('');
@@ -2001,6 +2012,10 @@
       } catch (error) {
         toast('清除失败：' + error.message, true);
       }
+    };
+    $('app-settings-apikey-lock').onclick = function () {
+      setApiKeyLocked(!isApiKeyLocked());
+      toast(isApiKeyLocked() ? 'API Key 已锁定' : 'API Key 已解锁');
     };
     $('app-settings-login').onclick = async function () {
       var input = $('app-settings-token');

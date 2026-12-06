@@ -65,6 +65,7 @@ fun SettingsScreen(
     val autostart = remember { mutableStateOf(true) }
     val apiKeyInput = remember { mutableStateOf("") }
     val apiKeyState = remember { mutableStateOf("读取中…") }
+    val apiKeyLocked = remember { mutableStateOf(ApiKeyStore.locked) }
 
     fun loadTunnel() {
         scope.launch {
@@ -360,49 +361,40 @@ fun SettingsScreen(
             OutlinedTextField(apiKeyInput.value, { apiKeyInput.value = it },
                 label = { Text("自定义密钥，留空则自动生成") },
                 singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                enabled = !apiKeyLocked.value,
                 modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
+                    if (apiKeyLocked.value) { toast("已锁定，请先解锁"); return@Button }
                     scope.launch {
                         try {
-                            val body = JSONObject()
-                            if (apiKeyInput.value.isNotBlank()) {
-                                body.put("key", apiKeyInput.value.trim())
+                            val custom = apiKeyInput.value.trim()
+                            val data = if (custom.isNotBlank()) {
+                                withContext(Dispatchers.IO) {
+                                    NodeApi.post("/api/auth/key", JSONObject().put("key", custom))
+                                }
+                            } else {
+                                withContext(Dispatchers.IO) { NodeApi.post("/api/auth/key/regenerate") }
                             }
-                            val data = withContext(Dispatchers.IO) { NodeApi.post("/api/auth/key", body) }
                             ApiKeyStore.save(context, data.optString("key", ""))
                             apiKeyInput.value = ""
-                            toast("API Key 已保存，点「复制」给 AI 使用")
-                            loadApiKey()
-                        } catch (e: Exception) {
-                            toast("保存失败：${e.message}")
-                        }
-                    }
-                }, Modifier.weight(1f)) { Text("保存") }
-                Button(onClick = {
-                    scope.launch {
-                        try {
-                            val data = withContext(Dispatchers.IO) { NodeApi.post("/api/auth/key/regenerate") }
-                            ApiKeyStore.save(context, data.optString("key", ""))
-                            apiKeyInput.value = ""
-                            toast("已生成新 API Key")
+                            toast(if (custom.isNotBlank()) "自定义 API Key 已生成" else "已生成新 API Key")
                             loadApiKey()
                         } catch (e: Exception) {
                             toast("生成失败：${e.message}")
                         }
                     }
-                }, Modifier.weight(1f)) { Text("生成") }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                }, Modifier.weight(1f), enabled = !apiKeyLocked.value) { Text("生成") }
                 Button(onClick = {
                     if (ApiKeyStore.value.isBlank()) {
-                        toast("本机未保存密钥，请先保存或生成")
+                        toast("本机未保存密钥，请先生成")
                     } else {
                         clipboard.setText(AnnotatedString(ApiKeyStore.value))
                         toast("API Key 已复制")
                     }
                 }, Modifier.weight(1f)) { Text("复制") }
                 Button(onClick = {
+                    if (apiKeyLocked.value) { toast("已锁定，请先解锁"); return@Button }
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) { NodeApi.delete("/api/auth/key") }
@@ -413,18 +405,21 @@ fun SettingsScreen(
                             toast("清除失败：${e.message}")
                         }
                     }
-                }, Modifier.weight(1f)) { Text("清除") }
+                }, Modifier.weight(1f), enabled = !apiKeyLocked.value) { Text("清除") }
                 Button(onClick = {
-                    if (apiKeyInput.value.isBlank()) {
-                        toast("请先填入已有密钥")
-                    } else {
-                        ApiKeyStore.save(context, apiKeyInput.value.trim())
-                        apiKeyInput.value = ""
-                        toast("已在本机保存，可直接控制面板")
-                        loadApiKey()
-                    }
-                }, Modifier.weight(1f)) { Text("仅本机填入") }
+                    val next = !apiKeyLocked.value
+                    ApiKeyStore.setLocked(context, next)
+                    apiKeyLocked.value = next
+                    toast(if (next) "API Key 已锁定" else "API Key 已解锁")
+                }, Modifier.weight(1f)) {
+                    Text(if (apiKeyLocked.value) "🔒 解锁" else "🔓 锁定")
+                }
             }
+            Text(if (apiKeyLocked.value)
+                     "已锁定：生成 / 清除已禁用，点「解锁」后可改动。"
+                 else "已解锁：可生成 / 清除；点「锁定」可防止误改。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("浏览器面板与本机 App 访问不需要密钥；密钥只用于外部 AI / 脚本调用。\nAI 示例：curl -H \"X-API-Key: 密钥\" http://局域网IP:8081/api/status",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -444,7 +439,7 @@ fun SettingsScreen(
             Button(onClick = reload, Modifier.fillMaxWidth()) { Text("刷新数据") }
         }
 
-        Text("MC Node Panel · Compose 原生版 1.0.4", style = MaterialTheme.typography.labelSmall,
+        Text("MC Node Panel · Compose 原生版 1.0.5", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     }
