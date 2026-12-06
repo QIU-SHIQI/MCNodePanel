@@ -54,6 +54,7 @@
     <div class="cp-side-sep"></div>
     <button type="button" class="cp-nav" data-cp="moddownload">模组下载</button>
     <button type="button" class="cp-nav" data-cp="tunnel">隧道</button>
+    <button type="button" class="cp-nav" data-cp="qqbot">QQ 机器人</button>
     <button type="button" class="cp-nav" data-cp="theme">切换主题</button>
     <button type="button" class="cp-nav" data-cp="refresh">刷新数据</button>
     <div class="cp-side-foot" id="cp-foot">MC Node 面板</div>
@@ -301,6 +302,9 @@
   </button>
   <button type="button" class="mnav" data-mnav="mods" aria-label="模组下载">
     <span class="mnav-icon">⤓</span><span class="mnav-label">模组</span>
+  </button>
+  <button type="button" class="mnav" data-mnav="qqbot" aria-label="QQ 机器人">
+    <span class="mnav-icon">💬</span><span class="mnav-label">QQ</span>
   </button>
   <button type="button" class="mnav" data-mnav="settings" aria-label="设置">
     <span class="mnav-icon">⚙</span><span class="mnav-label">设置</span>
@@ -1012,6 +1016,59 @@
         </fieldset>
       </div>
     </section>
+  </div>
+</div>
+
+<!-- 1.0.4：QQ 官方机器人引导页。机器人引擎在手机 App 内运行，浏览器只做创建与入群引导。 -->
+<div id="qqbot" class="drawer hidden">
+  <div class="drawer-head">
+    <div class="drawer-title">
+      <strong>QQ 官方机器人</strong>
+      <span id="qqbot-crumb" class="crumb">合规接入 · 不封号</span>
+    </div>
+    <div class="drawer-actions">
+      <button id="qqbot-close" class="ghost" type="button">关闭</button>
+    </div>
+  </div>
+  <div class="drawer-body">
+    <fieldset class="form-group">
+      <legend>工作原理</legend>
+      <div class="note-body">
+        <div>QQ 群 @机器人 → QQ 官方网关 → 手机 MC Node App（机器人引擎）→ 大模型 → 回发到群。</div>
+        <div>走腾讯官方协议，合规不封号；手机主动连官方 WebSocket，<b>不需要公网地址</b>。</div>
+        <div class="tk-warn">机器人引擎运行在手机 App 内，浏览器面板只提供创建与入群引导。请在 App 底部「QQ」页填写凭证并启动机器人。</div>
+      </div>
+    </fieldset>
+
+    <fieldset class="form-group">
+      <legend>① 创建机器人（扫码登录 / 添加到群）</legend>
+      <div class="note-body">
+        <div>1. 打开 QQ 开放平台，用 QQ 扫码登录，创建机器人，记下 <code>AppID</code> 与 <code>AppSecret</code>。</div>
+        <div>2. 在机器人后台开通「群聊」能力，订阅 <code>GROUP_AT_MESSAGE_CREATE</code>（群 @ 消息）与 <code>C2C_MESSAGE_CREATE</code>（私聊）事件。</div>
+        <div>3. 在 QQ 群设置 → 群机器人 → 搜索机器人名称并添加（需群管理权限）；或用机器人后台的「添加到群」二维码让群主扫码授权。</div>
+        <div>4. 在手机 App「QQ」页填 AppID / AppSecret 和大模型配置，点「启动机器人」，群里 @它 说话即可。</div>
+      </div>
+      <div class="tk-row" style="margin-top:12px">
+        <button id="qqbot-open-console" class="primary" type="button">打开 QQ 开放平台</button>
+        <button id="qqbot-open-docs" class="ghost" type="button">官方接入文档</button>
+      </div>
+    </fieldset>
+
+    <fieldset class="form-group">
+      <legend>② 大模型配置（在 App 内填写）</legend>
+      <div class="note-body">
+        <div>支持任意 OpenAI 兼容接口：DeepSeek、OpenAI、Ollama 等。填 API 地址（如 <code>https://api.deepseek.com/v1</code>）、API Key、模型名（如 <code>deepseek-chat</code>）。</div>
+        <div>可设置系统提示词与记忆轮数；默认群聊只响应 @机器人，私聊全部回复。内置 <code>/help</code> 与 <code>/clear</code> 指令。</div>
+      </div>
+    </fieldset>
+
+    <fieldset class="form-group">
+      <legend>安全提示</legend>
+      <div class="note-body">
+        <div>AppSecret 泄露后他人可完全控制机器人，请勿外传；凭证只保存在手机本机。</div>
+        <div>官方机器人仅在你有管理权限的群生效；群发频率受官方限制，被动回复不受主动消息额度限制。</div>
+      </div>
+    </fieldset>
   </div>
 </div>
 

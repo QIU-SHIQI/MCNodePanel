@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
@@ -124,6 +125,10 @@ class MainActivity : ComponentActivity() {
         KeepAliveService.start(this)
         ThemeStore.load(this)
         ApiKeyStore.load(this)
+        QqOfficialEngine.Store.load(this)
+        if (QqOfficialEngine.Store.config.autoStart) {
+            QqOfficialEngine.start(this)
+        }
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             runCatching {
                 requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1001)
@@ -404,6 +409,7 @@ fun NodeApp() {
                                         1 -> "服务器列表"
                                         2 -> "内网穿透"
                                         3 -> "模组下载"
+                                        4 -> "QQ 机器人"
                                         else -> "设置"
                                     }
                                 )
@@ -441,7 +447,8 @@ fun NodeApp() {
                     Triple("服务器", Icons.Filled.PlayArrow, 1),
                     Triple("穿透", Icons.Filled.VpnKey, 2),
                     Triple("模组", Icons.Filled.Download, 3),
-                    Triple("设置", Icons.Filled.Settings, 4)
+                    Triple("QQ", Icons.Filled.Android, 4),
+                    Triple("设置", Icons.Filled.Settings, 5)
                 )
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                     items.forEach { (label, icon, index) ->
@@ -479,6 +486,7 @@ fun NodeApp() {
                     )
                     2 -> TunnelScreen(toast = ::toast)
                     3 -> ModDownloadScreen(servers = servers, toast = ::toast)
+                    4 -> QqBotScreen(toast = ::toast)
                     else -> SettingsScreen(
                         baseUrl = baseUrl.value,
                         lanIp = lanIp.value,

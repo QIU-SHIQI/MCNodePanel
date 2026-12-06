@@ -1735,6 +1735,9 @@
         } else if (key === 'mods') {
           leaveConsole();
           openModDownload();
+        } else if (key === 'qqbot') {
+          leaveConsole();
+          openQqBotPage();
         } else if (key === 'settings') {
           openAppSettings();
         }
@@ -1777,7 +1780,7 @@
 
   /* 0.8.9：浏览器端设置页（左栏「设置」），按手机设置页顺序排列。 */
   function hideAllDrawers(except) {
-    ['moddownload', 'tunnel', 'files', 'backups', 'mods', 'white', 'players',
+    ['moddownload', 'tunnel', 'qqbot', 'files', 'backups', 'mods', 'white', 'players',
       'shortcuts', 'launch', 'app-settings', 'servers-page'].forEach(function (id) {
       var node = $(id);
       if (node && node !== except && !node.classList.contains('hidden')) {
@@ -2059,6 +2062,7 @@
           return;
         }
         if (key === 'moddownload') { openModDownload(); return; }
+        if (key === 'qqbot') { openQqBotPage(); return; }
         if (key === 'setup') {
           if (!item) { toast('先选择一个服务器', true); return; }
           if (item.engine !== 'fabric') { toast('在线搭建仅用于 Fabric 实例', true); return; }
@@ -4597,6 +4601,34 @@
       mode === 'dark' ? '已开启' : (mode === 'light' ? '已关闭' : '跟随系统');
   }
 
+  /* 1.0.4：QQ 官方机器人引导页 —— 引擎在手机 App 内运行，浏览器只做创建与入群引导。 */
+  function openQqBotPage() {
+    closeConsole();
+    hideAllDrawers($('qqbot'));
+    show($('qqbot'));
+    setActiveNav('qqbot');
+    var nav = $('mobile-nav');
+    if (nav) {
+      Array.prototype.forEach.call(nav.querySelectorAll('.mnav'), function (button) {
+        button.classList.toggle('on', button.getAttribute('data-mnav') === 'qqbot');
+      });
+    }
+  }
+
+  function bindQqBot() {
+    if (!$('qqbot')) { return; }
+    $('qqbot-close').onclick = function () {
+      hide($('qqbot'));
+      setActiveNav('back');
+    };
+    $('qqbot-open-console').onclick = function () {
+      window.open('https://q.qq.com/', '_blank', 'noopener');
+    };
+    $('qqbot-open-docs').onclick = function () {
+      window.open('https://bot.q.qq.com/wiki/develop/api-v2/', '_blank', 'noopener');
+    };
+  }
+
   function openTunnelPage() {
     // 0.9.2：打开穿透页就把账号域名自动填进「访问域名」。
     if ($('tunnel-new-remote') && !$('tunnel-new-remote').value) {
@@ -6112,6 +6144,7 @@
     applyCustomTheme();
     setupMobileNav();
     bindAppSettings();
+    bindQqBot();
     // 0.9.5：新建入口放到「服务器」页，首页只做简单概览。
     var serversNew = $('servers-new');
     if (serversNew) {

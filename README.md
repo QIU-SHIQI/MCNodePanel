@@ -2,7 +2,7 @@
 
 在 Android 手机上运行的 Minecraft 服务端节点面板：一个 APK 同时提供 **Jetpack Compose 手机原生界面** 和 **浏览器面板**，支持 Fabric / Paper / Purpur / Vanilla 等 Java 服务端在线搭建，以及 Horizon / Pumpkin Rust 引擎、多实例管理、模组下载与樱花内网穿透。
 
-当前版本：**1.0.3**（versionCode 30）。
+当前版本：**1.0.4**（versionCode 31）。
 
 ## 下载
 
@@ -10,12 +10,12 @@
 
 | 项目 | 值 |
 |---|---|
-| 文件 | `mc-node-1.0.3.apk`（源码仓库；安装包见下方 Release） |
-| 版本 | 1.0.3（versionCode 30） |
+| 文件 | `mc-node-1.0.4.apk`（源码仓库；安装包见下方 Release） |
+| 版本 | 1.0.4（versionCode 31） |
 | 包名 | `com.mcserver.node.compose` |
 | 最低系统 | Android 8.0（API 26），arm64-v8a |
 
-1.0.3 安装包：[GitHub Release v1.0.3](https://github.com/QIU-SHIQI/MCNodePanel/releases/tag/v1.0.3)。
+1.0.4 安装包：[GitHub Release v1.0.4](https://github.com/QIU-SHIQI/MCNodePanel/releases/tag/v1.0.4)。
 
 > 发布包只发布 Compose 原生版。旧 WebView 壳改名为「MC Node 旧壳」，仅作兼容参考，不再作为正式安装包。
 
@@ -52,6 +52,7 @@
 - 主题：浅色 / 深色 / 跟随系统，主色、面板与卡片背景及透明度可调。
 - 手机原生：下拉刷新、前台保活、电池优化豁免、Wi-Fi/移动网络切换自动更新局域网地址、动态权限与共享存储适配。
 - API Key（1.0.3）：可选启用，只约束外部 AI / 脚本调用（需带 `X-API-Key` / `Bearer` / `?api_key=`）；浏览器面板与手机 App 访问永远免密钥。详见 [docs/API.md](docs/API.md)。
+- QQ 官方机器人（1.0.4）：App 内置机器人引擎，主动连官方网关（无需公网地址/协议端），群内 @ 与私聊接大模型回复，合规不封号。详见 [docs/QQBOT_OFFICIAL.md](docs/QQBOT_OFFICIAL.md)。
 
 ## 从 GitHub 下载后修改 / 构建
 
@@ -86,7 +87,7 @@ cd MCNodePanel
 
 ## 版本规则
 
-三段式 `主.次.修订`，修订位 0-9 逐位递增，满 9 进次位：`0.9.6 → 0.9.7 → … → 1.0.0 → 1.0.1 → 1.0.2 → 1.0.3`。每次发布只 +1，不跳位。
+三段式 `主.次.修订`，修订位 0-9 逐位递增，满 9 进次位：`0.9.6 → 0.9.7 → … → 1.0.0 → 1.0.1 → 1.0.2 → 1.0.3 → 1.0.4`。每次发布只 +1，不跳位。
 
 版本号需同步：
 
