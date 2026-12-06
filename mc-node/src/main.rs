@@ -38,7 +38,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const VERSION: &str = "1.0.5";
+pub const VERSION: &str = "1.0.6";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

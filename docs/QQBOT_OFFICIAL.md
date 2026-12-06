@@ -1,4 +1,4 @@
-# QQ 官方机器人接入指南（1.0.4）
+# QQ 官方机器人接入指南（1.0.4 ~ 1.0.6）
 
 ## 一、工作原理
 
@@ -14,7 +14,18 @@ QQ 群 @机器人 ──► QQ 官方网关 ──WebSocket──► 手机 MC N
 - 机器人引擎**运行在手机 App 内**；浏览器面板只提供创建与入群引导（见面板「QQ 机器人」页）。
 - 配置（AppID / AppSecret / 大模型 Key）只保存在手机本机，不上传节点。
 
-## 二、创建机器人（扫码登录 / 添加到群）
+## 二、创建机器人（1.0.6 真扫码绑定 / 手动）
+
+### A. 扫码绑定（推荐，1.0.6 起）
+
+1. App 底部「QQ」页 →「创建机器人」→ 保持「扫码一键创建」→ 点「获取二维码」。
+2. App 调用腾讯官方接口创建绑定任务，生成**动态二维码**（每次任务不同）；用手机 QQ 扫码即可进入官方「连接到 QQ Bot」绑定界面。
+3. 在手机上选一个机器人点「连接」，App 每 2 秒轮询一次；绑定成功后自动解密并回填 **AppID / AppSecret**，无需手填。
+4. 点「保存」→ 回「QQ」页「启动机器人」。二维码过期或想换一个，点「刷新二维码」重新生成。
+
+> 绑定走 q.qq.com 官方 `create_bind_task` / `poll_bind_result` 接口；凭证用本次任务随机生成的 32 字节密钥经 AES-256-GCM 解密，密钥只留在本机内存。浏览器面板不参与绑定（机器人引擎只在 App 内）。
+
+### B. 手动创建（备用）
 
 1. 打开 [QQ 开放平台](https://q.qq.com/)，用 QQ **扫码登录**，进入「我的机器人」→ 创建机器人，填昵称与简介。
 2. 记下 **AppID** 与 **AppSecret**（AppSecret 只在创建时完整展示，立即保存）。
@@ -35,7 +46,7 @@ QQ 群 @机器人 ──► QQ 官方网关 ──WebSocket──► 手机 MC N
 - **机器人 ID**：默认 `default`。
 - **配置文件（可选）**：可一并填大模型参数。
 
-> 说明：二维码指向 QQ 开放平台官方登录/创建页，扫码后在网页完成创建，把 AppID / AppSecret 回填即可。二维码不能像 LangBot Cloud 那样把凭证自动回传本机（那是它的私有云端服务）。
+> 说明：1.0.6 起「扫码一键创建」用的是真扫码绑定（见第二节 A），扫码后凭证自动回填，不再需要手动复制；「手动创建」仍可自行填写 AppID / AppSecret。
 
 配置要点：
 
@@ -53,6 +64,12 @@ QQ 群 @机器人 ──► QQ 官方网关 ──WebSocket──► 手机 MC N
 
 ## 四、技术细节（供二次开发）
 
+- **扫码绑定协议（1.0.6，参考 `@tencent-connect/qqbot-connector` v1.2.0）**：
+  - `POST https://q.qq.com/lite/create_bind_task`，body `{"key": "<32 字节随机 Base64>"}` → `data.task_id`（同时返回 `retcode=0`）。
+  - 二维码内容：`https://q.qq.com/qqbot/openclaw/connect.html?task_id=<urlencoded>&source=mcnode&_wv=2`。
+  - `POST https://q.qq.com/lite/poll_bind_result`，body `{"task_id":...}` → `data.status`（1 等待扫码 / 2 完成 / 3 过期）与 `bot_appid`、`bot_encrypt_secret`、`user_openid`。
+  - `bot_encrypt_secret` = Base64(nonce 12 + ciphertext + tag 16)，以 create 时的 key 做 **AES-256-GCM** 解密得到 AppSecret（Java：`AES/GCM/NoPadding`，密文与 tag 拼接传入 `doFinal`）。
+  - 二维码由 App 内置编码器生成（byte 模式 / 纠错等级 M / version 1-10，含校准图形、版本信息与 BCH 格式信息；已与 `python-qrcode` 在 version 2/5/7/8 上逐模块比对一致）。
 - **Token**：`POST https://bots.qq.com/app/getAppAccessToken`，请求体 `{"appId":..., "clientSecret":...}`，返回 `access_token`（约 7200s，提前 60s 刷新）。鉴权头 `Authorization: QQBot <token>` + `X-Union-Appid: <appId>`。
 - **网关**：`GET https://api.sgroup.qq.com/gateway/bot`（带上述鉴权头）返回 `url`，连接该 wss。
 - **WebSocket 协议**（参考官方 botpy）：

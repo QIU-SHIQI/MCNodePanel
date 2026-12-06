@@ -439,7 +439,7 @@ fun SettingsScreen(
             Button(onClick = reload, Modifier.fillMaxWidth()) { Text("刷新数据") }
         }
 
-        Text("MC Node Panel · Compose 原生版 1.0.5", style = MaterialTheme.typography.labelSmall,
+        Text("MC Node Panel · Compose 原生版 1.0.6", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     }

@@ -37,17 +37,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** QQ 官方机器人配置页（1.0.4）。合规、不封号，手机无需公网地址。 */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -257,8 +258,60 @@ private fun CreateBotDialog(
     var provider by remember { mutableStateOf(current.provider) }
     var cfgExpanded by remember { mutableStateOf(false) }
 
-    // 二维码用标准二维码库预生成的图片资源（指向 QQ 开放平台），保证真实可扫。
-    val qrPainter = painterResource(id = R.drawable.qqbot_qr)
+    // 1.0.6：真实扫码绑定状态机 —— create_bind_task -> 动态二维码 -> 轮询 -> 解密凭证。
+    var bindTask by remember { mutableStateOf<QqBind.Task?>(null) }
+    var bindStatus by remember { mutableStateOf("点下方按钮获取二维码") }
+    var bindError by remember { mutableStateOf("") }
+    var qrBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun startBindTask() {
+        scope.launch {
+            bindStatus = "正在创建绑定任务…"; bindError = ""
+            try {
+                val task = QqBind.createTask()
+                bindTask = task
+                qrBitmap = QrCode.imageBitmap(task.qrUrl, 7)
+                bindStatus = "等待手机 QQ 扫码确认"
+            } catch (e: Exception) {
+                bindError = "获取二维码失败：${e.message}"
+                bindStatus = "获取失败"
+            }
+        }
+    }
+
+    // 有任务时每 2 秒轮询一次，扫码成功后自动回填凭证与状态。
+    LaunchedEffect(bindTask?.taskId) {
+        val task = bindTask ?: return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(2000)
+            val poll = QqBind.poll(task.taskId, task.bindKey)
+            when (poll.status) {
+                QqBind.Status.COMPLETED -> {
+                    poll.result?.let {
+                        appId = it.appId
+                        appSecret = it.appSecret
+                        bindStatus = "✓ 绑定成功，已自动填入 AppID / AppSecret"
+                        bindTask = null
+                        qrBitmap = null
+                    }
+                    break
+                }
+                QqBind.Status.EXPIRED -> {
+                    bindStatus = "二维码已过期，请重新获取"
+                    bindTask = null; qrBitmap = null
+                    break
+                }
+                QqBind.Status.ERROR -> {
+                    bindError = "轮询失败：${poll.message}"
+                    // 网络抖动不中断，继续轮询
+                }
+                QqBind.Status.PENDING -> {
+                    bindStatus = "等待手机 QQ 扫码确认…"
+                }
+            }
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -305,18 +358,34 @@ private fun CreateBotDialog(
                     singleLine = true, modifier = Modifier.fillMaxWidth())
 
                 if (scanMode) {
-                    Text("请使用手机 QQ 扫码", style = MaterialTheme.typography.bodyMedium)
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Image(qrPainter, contentDescription = "QQ 开放平台二维码",
-                            modifier = Modifier.size(220.dp).clickable { openUrl("https://q.qq.com/") })
+                    Text("请使用手机 QQ 扫码绑定", style = MaterialTheme.typography.bodyMedium)
+                    Box(Modifier.fillMaxWidth().height(230.dp), contentAlignment = Alignment.Center) {
+                        val bmp = qrBitmap
+                        if (bmp != null) {
+                            Image(bmp, contentDescription = "QQ 机器人绑定二维码",
+                                modifier = Modifier.size(210.dp))
+                        } else {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("二维码未生成", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Button(onClick = { startBindTask() }) { Text("获取二维码") }
+                            }
+                        }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Text("等待扫码确认", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (bindTask != null) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(bindStatus, style = MaterialTheme.typography.bodySmall,
+                            color = if (bindStatus.startsWith("✓")) Color(0xFF2E7D32)
+                                    else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Text("扫码后在 QQ 开放平台创建机器人，把 AppID / AppSecret 填入下方「配置文件」。",
+                    if (bindError.isNotBlank()) {
+                        Text(bindError, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(onClick = { startBindTask() }) { Text("刷新二维码") }
+                    Text("扫码后手机 QQ 会显示「连接到 QQ Bot」列表，选一个机器人点「连接」即可自动拿到凭证，无需手填。",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     OutlinedTextField(appId, { appId = it }, label = { Text("AppID") },
