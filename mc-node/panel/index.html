@@ -180,17 +180,20 @@
             <option value="paper">Java 版 · Paper（可在线搭建）</option>
             <option value="purpur">Java 版 · Purpur（可在线搭建）</option>
             <option value="vanilla">Java 版 · Vanilla 原版（可在线搭建）</option>
+            <option value="nukkit">基岩版 · Nukkit（Java 实现，可在线搭建）</option>
+            <option value="powernukkit">基岩版 · PowerNukkit（Java 实现，可在线搭建）</option>
+            <option value="bds">基岩版 · 官方 BDS（仅下载文件，arm64 手机无法运行）</option>
             <option value="horizon">Rust（Horizon 26.3）</option>
           </select>
         </label>
-        <div id="new-engine-hint" class="port-hint form-wide">Java 版可选 Fabric / Paper / Purpur / Vanilla，创建后点「在线搭建」自动下载对应服务端；也可以自己把电脑上装好的整份服务端上传进来。Rust(Horizon) 引擎使用随包 26.3 预编译产物与预置世界。</div>
+        <div id="new-engine-hint" class="port-hint form-wide">Java 版可选 Fabric / Paper / Purpur / Vanilla；基岩版选中 Nukkit / PowerNukkit 后点「在线搭建」会自动下载官方 jar（Java 实现，兼容基岩客户端、手机可跑）。官方 BDS 只有 x86_64 二进制，arm64 手机无法原生运行，仅提供文件上传管理。Rust(Horizon) 使用随包 26.3 预编译产物与预置世界。</div>
       </fieldset>
 
       <fieldset class="form-group">
         <legend>版本与运行时</legend>
         <label>游戏版本
           <select id="new-game">
-            <option value="26.3">26.3</option>
+            <option value="26.4">26.4</option>
           </select>
         </label>
         <label>Java 版本
@@ -1031,22 +1034,116 @@
     </div>
   </div>
   <div class="drawer-body">
+
+    <fieldset class="form-group qqbot-group">
+      <legend>① 直接操作（浏览器面板）</legend>
+      <div id="qqctl-state" class="qqbot-status">状态加载中…</div>
+      <div class="qqbot-actions">
+        <button id="qqctl-start" class="primary" type="button">启动机器人</button>
+        <button id="qqctl-stop" class="ghost" type="button">停止机器人</button>
+        <button id="qqctl-refresh" class="ghost" type="button">刷新状态</button>
+        <button id="qqctl-clearlogs" class="ghost" type="button">清空日志</button>
+        <button id="qqctl-help" class="ghost" type="button">指令帮助</button>
+      </div>
+      <div class="qqbot-inline">
+        <label class="tk-field">指令
+          <span class="tk-inline"><input id="qqctl-cmd" type="text" placeholder="/status、/online、/backup、/cmd 服务器 list"><button id="qqctl-run" class="primary" type="button">执行</button></span>
+        </label>
+      </div>
+      <div class="tk-label qqbot-note">查询：/status /servers /online /backups（列表）/backupstatus（进度）/logs · 管理：/start /stop /restart /backup /cmd · 玩家：/kick /ban /op /gamemode /tp /whitelist</div>
+      <div class="tk-label qqbot-note">查询结果</div>
+      <pre id="qqctl-result" class="qqbot-box">暂无结果</pre>
+      <div class="tk-label qqbot-note">运行日志（最近 100 条）</div>
+      <pre id="qqctl-logs" class="qqbot-box">暂无日志</pre>
+    </fieldset>
+
+    <fieldset class="form-group qqbot-group">
+      <legend>② 机器人凭证（扫码或手填，独立保存）</legend>
+      <div class="qqbot-status"><span>凭证状态</span><span id="qqctl-lock" class="node-tag">未锁定</span><span class="tk-label">扫码创建成功后自动锁定，防止误改；点「解锁配置」后才能修改。</span></div>
+      <div class="qqbot-grid">
+        <label class="tk-field">AppID<input id="qqctl-appid" type="text" placeholder="开放平台开发设置里的纯数字 AppID"></label>
+        <label class="tk-field">AppSecret<input id="qqctl-secret" type="password" placeholder="留空表示不修改"></label>
+        <label class="tk-field"><span class="tk-label">启动选项</span><span class="tk-inline"><input id="qqctl-autostart" type="checkbox"> App 启动时自动连接</span></label>
+      </div>
+      <div class="qqbot-actions">
+        <button id="qqctl-save-creds" class="primary" type="button">保存凭证</button>
+        <button id="qqctl-save-creds-restart" class="ghost" type="button">保存凭证并重启</button>
+      </div>
+      <div class="tk-warn qqbot-note">AppSecret 留空表示不修改；状态回传只显示「已配置」，不会把密钥回显到浏览器。<b>AppID 请填开放平台「开发设置」里的纯数字 AppID，不是 QQ 号 / 机器人 UIN。</b></div>
+    </fieldset>
+
+    <fieldset class="form-group qqbot-group">
+      <legend>⑤ 访问控制（独立保存，凭证锁定也能改）</legend>
+      <div class="qqbot-grid">
+        <label class="tk-field qqbot-wide">管理员 ID（逗号分隔）<input id="qqctl-admins" type="text" placeholder="私聊给机器人发 /sid 获取会话 ID，填这里即获得管理权限"></label>
+      </div>
+      <div class="qqbot-actions">
+        <button id="qqctl-add-admin" class="ghost" type="button">添加会话 ID 为管理员</button>
+        <span class="tk-label">输入单个 ID 后点上面按钮追加；也可以直接在上面用逗号分隔多个，再点「保存访问控制」。</span>
+      </div>
+      <div class="qqbot-grid">
+        <label class="tk-field qqbot-wide">黑名单 ID（逗号分隔，优先于白名单）<input id="qqctl-blacklist" type="text" placeholder="这些会话的消息一律不处理，管理员也不豁免"></label>
+        <label class="tk-field"><span class="tk-label">白名单开关</span><span class="tk-inline"><input id="qqctl-wl-enable" type="checkbox"> 启用（只允许名单内会话）</span></label>
+        <label class="tk-field qqbot-wide">白名单 ID（逗号分隔，留空代表不启用）<input id="qqctl-whitelist" type="text" placeholder="如：秋十七, 大肥鱼:FriendMessage"></label>
+        <label class="tk-field"><span class="tk-label">管理员豁免</span><span class="tk-inline"><input id="qqctl-admin-bypass-group" type="checkbox" checked> 群消息无视白名单</span></label>
+        <label class="tk-field"><span class="tk-label">管理员豁免</span><span class="tk-inline"><input id="qqctl-admin-bypass-private" type="checkbox" checked> 私聊消息无视白名单</span></label>
+      </div>
+      <div class="qqbot-actions">
+        <button id="qqctl-save-acl" class="primary" type="button">保存访问控制</button>
+      </div>
+      <div class="tk-warn qqbot-note">管理指令（/start、/stop、/restart、/kick 等）需要管理员权限：群里群主 / 管理员自动放行；私聊需把你的 <b>/sid</b> 会话 ID 加到管理员。黑名单优先级最高，管理员也不豁免。</div>
+    </fieldset>
+
+    <fieldset class="form-group qqbot-group">
+      <legend>③ 大模型配置（与凭证分开保存，锁定也能改）</legend>
+      <div class="qqbot-grid">
+        <label class="tk-field">厂商
+          <select id="qqctl-provider">
+            <option>DeepSeek</option><option>OpenAI</option><option>Kimi / 月之暗面</option>
+            <option>智谱 GLM</option><option>通义千问</option><option>MiniMax</option>
+            <option>Groq</option><option>硅基流动</option><option>Ollama（本地）</option>
+            <option>Google Gemini</option><option>Anthropic Claude</option><option>自定义（OpenAI 兼容）</option>
+          </select>
+        </label>
+        <label class="tk-field">模型<input id="qqctl-model" type="text" placeholder="如 deepseek-chat"></label>
+        <label class="tk-field">API 地址<input id="qqctl-apibase" type="text" placeholder="https://api.deepseek.com/v1"></label>
+        <label class="tk-field">API Key<input id="qqctl-apikey" type="password" placeholder="留空表示不修改"></label>
+        <label class="tk-field qqbot-wide">系统提示词<textarea id="qqctl-prompt" rows="2"></textarea></label>
+        <label class="tk-field">记忆轮数<input id="qqctl-rounds" type="number" min="0" max="20"></label>
+      </div>
+      <div class="qqbot-actions">
+        <button id="qqctl-test" class="ghost" type="button">测试大模型连接</button>
+        <button id="qqctl-save-llm" class="primary" type="button">保存大模型配置</button>
+      </div>
+      <div class="tk-label qqbot-note">大模型测试结果</div>
+      <pre id="qqctl-llmtest" class="qqbot-box">未测试</pre>
+      <div class="tk-warn qqbot-note">API Key 留空表示不修改。模型配置与机器人凭证分开保存，凭证锁定时仍可测试和保存大模型。</div>
+    </fieldset>
+
     <fieldset class="form-group">
       <legend>工作原理</legend>
       <div class="note-body">
         <div>QQ 群 @机器人 → QQ 官方网关 → 手机 MC Node App（机器人引擎）→ 大模型 → 回发到群。</div>
         <div>走腾讯官方协议，合规不封号；手机主动连官方 WebSocket，<b>不需要公网地址</b>。</div>
-        <div class="tk-warn">机器人引擎运行在手机 App 内，浏览器面板只提供创建与入群引导。请在 App 底部「QQ」页填写凭证并启动机器人。</div>
+        <div class="tk-warn">机器人引擎运行在手机 App 内；1.0.7 起浏览器面板可直接操作（上方控制区），命令由 App 轮询执行。</div>
       </div>
     </fieldset>
 
-    <fieldset class="form-group">
-      <legend>① 创建机器人（扫码登录 / 添加到群）</legend>
-      <div class="note-body">
-        <div>1. 打开 QQ 开放平台，用 QQ 扫码登录，创建机器人，记下 <code>AppID</code> 与 <code>AppSecret</code>。</div>
-        <div>2. 在机器人后台开通「群聊」能力，订阅 <code>GROUP_AT_MESSAGE_CREATE</code>（群 @ 消息）与 <code>C2C_MESSAGE_CREATE</code>（私聊）事件。</div>
-        <div>3. 在 QQ 群设置 → 群机器人 → 搜索机器人名称并添加（需群管理权限）；或用机器人后台的「添加到群」二维码让群主扫码授权。</div>
-        <div>4. 在手机 App「QQ」页填 AppID / AppSecret 和大模型配置，点「启动机器人」，群里 @它 说话即可。</div>
+    <fieldset class="form-group qqbot-group">
+      <legend>④ 扫码创建机器人（凭证自动回填并锁定）</legend>
+      <div class="qqbot-actions">
+        <button id="qqbind-start" class="primary" type="button">获取二维码</button>
+        <button id="qqbind-refresh" class="ghost" type="button">刷新二维码</button>
+        <button id="qqbind-cancel" class="ghost" type="button">取消</button>
+        <button id="qqbind-unlock" class="ghost" type="button">解锁配置</button>
+      </div>
+      <div id="qqbind-status" class="qqbot-status qqbot-note">未创建</div>
+      <div id="qqbind-qr-wrap" class="qqbot-note hidden"><img id="qqbind-qr" class="qqbot-qr" alt="QQ 机器人绑定二维码"></div>
+      <pre id="qqbind-result" class="qqbot-box">未绑定</pre>
+      <div class="note-body qqbot-note">
+        <div>用手机 QQ 扫上方二维码，进入官方「连接到 QQ Bot」界面，选一个机器人点「连接」。</div>
+        <div>绑定成功后 App 自动填入 AppID / AppSecret 并锁定配置；解锁后可手动修改。</div>
+        <div>二维码 2 分钟有效，过期请点「刷新二维码」重新获取。</div>
       </div>
       <div class="tk-row" style="margin-top:12px">
         <button id="qqbot-open-console" class="primary" type="button">打开 QQ 开放平台</button>
@@ -1055,7 +1152,7 @@
     </fieldset>
 
     <fieldset class="form-group">
-      <legend>② 大模型配置（在 App 内填写）</legend>
+      <legend>④ 大模型配置（可在上方直接填写）</legend>
       <div class="note-body">
         <div>支持任意 OpenAI 兼容接口：DeepSeek、OpenAI、Ollama 等。填 API 地址（如 <code>https://api.deepseek.com/v1</code>）、API Key、模型名（如 <code>deepseek-chat</code>）。</div>
         <div>可设置系统提示词与记忆轮数；默认群聊只响应 @机器人，私聊全部回复。内置 <code>/help</code> 与 <code>/clear</code> 指令。</div>

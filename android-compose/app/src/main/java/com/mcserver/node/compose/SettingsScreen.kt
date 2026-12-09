@@ -1,4 +1,4 @@
-package com.mcserver.node.compose
+﻿package com.mcserver.node.compose
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -439,7 +439,7 @@ fun SettingsScreen(
             Button(onClick = reload, Modifier.fillMaxWidth()) { Text("刷新数据") }
         }
 
-        Text("MC Node Panel · Compose 原生版 1.0.6", style = MaterialTheme.typography.labelSmall,
+        Text("MC Node Panel · Compose 原生版 1.1.3", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     }

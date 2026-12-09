@@ -131,7 +131,7 @@ pub fn versions() -> Json {
         .iter()
         .find(|(_, stable)| *stable)
         .map(|(value, _)| value.clone())
-        .unwrap_or_else(|| "26.3".to_owned());
+        .unwrap_or_else(|| "26.4".to_owned());
     let default_loader = loader
         .first()
         .cloned()
@@ -157,7 +157,7 @@ pub fn versions() -> Json {
         "default_installer" => default_installer,
         "game_count" => game_total,
         "stable_count" => stable_count,
-        "note" => "全部版本来自 Fabric 官方（正式版 + 快照）。搭建走 fabricmc.net/use/server 同款直链；26.3 等年份版本同样支持。",
+        "note" => "全部版本来自 Fabric 官方（正式版 + 快照）。搭建走 fabricmc.net/use/server 同款直链；26.4 / 26.3 等年份版本同样支持。",
     }
 }
 
@@ -256,11 +256,14 @@ pub fn start_core(dir: PathBuf, core: String, game: String, root: PathBuf) -> Re
 }
 
 fn run_core_setup(task: &Arc<Mutex<Task>>, dir: &Path, core: &str, game: &str) -> Result<(), String> {
+    let bedrock = crate::fabric::is_bedrock(core);
     let label = match core {
         "paper" => "Paper",
         "purpur" => "Purpur",
         "vanilla" => "原版 Vanilla",
         "spigot" => "Spigot",
+        "nukkit" => "Nukkit（基岩版）",
+        "powernukkit" => "PowerNukkit（基岩版）",
         _ => core,
     };
     push(task, format!("开始在线搭建 {label} 服务端：Minecraft {game}"));
@@ -280,6 +283,7 @@ fn run_core_setup(task: &Arc<Mutex<Task>>, dir: &Path, core: &str, game: &str) -
         "vanilla" => download_vanilla_server(task, dir, game)?,
         "paper" => download_paper(task, dir, game)?,
         "purpur" => download_purpur(task, dir, game)?,
+        "nukkit" | "powernukkit" => download_bedrock(task, dir, core)?,
         "spigot" => {
             return Err("Spigot 没有官方直链，需要 BuildTools 现场编译；请改用 Paper/Purpur，或自行上传 Spigot jar".to_owned())
         }
@@ -295,8 +299,19 @@ fn run_core_setup(task: &Arc<Mutex<Task>>, dir: &Path, core: &str, game: &str) -
         format!("# 由 MC Node 生成：{label} 服务端\njar=server.jar\n"),
     )
     .map_err(|e| format!("写入 mcnode.conf 失败：{e}"))?;
+    if bedrock {
+        // 基岩版（Nukkit）用 nukkit.yml，不是 eula 流程；生成最小可用配置。
+        let _ = std::fs::write(
+            dir.join("nukkit.yml"),
+            "server:\n  port: 19132\n  name: MC Node Bedrock Server\n  max-players: 20\n  gamemode: survival\n  difficulty: 1\n",
+        );
+    }
     step(task, 100, "搭建完成");
-    push(task, "搭建完成，可以点「启动」开服了。");
+    if bedrock {
+        push(task, "搭建完成。基岩客户端用 UDP 19132 连接；首次启动会生成完整 nukkit.yml / server.properties，可在文件管理里修改。");
+    } else {
+        push(task, "搭建完成，可以点「启动」开服了。");
+    }
     Ok(())
 }
 
@@ -345,6 +360,39 @@ fn download_purpur(task: &Arc<Mutex<Task>>, dir: &Path, game: &str) -> Result<u6
         let _ = std::fs::remove_file(dir.join("server.jar"));
         return Err("Purpur 下载内容异常（文件过小）".to_owned());
     }
+    Ok(size)
+}
+
+/// 1.1.2：基岩版服务端（Java 实现，兼容基岩客户端协议）。
+/// 官方 BDS 是 Linux x86_64 二进制，arm64 手机无法原生运行；
+/// Nukkit / PowerNukkit 是 Java 写的，可直接用随包 JRE 启动。
+/// 用 GitHub Releases 的官方构建 jar（powernukkit / NukkitX）。
+fn download_bedrock(task: &Arc<Mutex<Task>>, dir: &Path, core: &str) -> Result<u64, String> {
+    let (label, url) = if core.eq_ignore_ascii_case("powernukkit") {
+        (
+            "PowerNukkit",
+            "https://github.com/PowerNukkit/PowerNukkit/releases/latest/download/PowerNukkit.jar".to_owned(),
+        )
+    } else {
+        (
+            "Nukkit",
+            "https://github.com/NukkitX/Nukkit/releases/latest/download/Nukkit.jar".to_owned(),
+        )
+    };
+    push(task, format!("基岩版服务端（{label}）下载地址：{url}"));
+    push(task, "说明：官方 BDS 是 x86_64 二进制，arm64 手机跑不了；Nukkit/PowerNukkit 是 Java 实现，可在本机 JVM 运行。");
+    step(task, 40, format!("下载 {label} 服务端 jar"));
+    let dest = dir.join("server.jar");
+    let size = net::fetch_file(&url, &dest, 300)?;
+    if size < 1024 {
+        let _ = std::fs::remove_file(&dest);
+        return Err(format!("{label} 下载内容异常（文件过小）；可手动下载 jar 放进实例目录并重命名为 server.jar"));
+    }
+    // 基岩版默认端口 19132（UDP），面板游戏端口仅是展示，这里写进配置提示。
+    let _ = std::fs::write(
+        dir.join("bedrock.conf"),
+        "# MC Node 基岩版服务端\n# Nukkit/PowerNukkit 默认监听 UDP 19132；请在 server.properties 中确认 server-port。\nprotocol=bedrock\n",
+    );
     Ok(size)
 }
 

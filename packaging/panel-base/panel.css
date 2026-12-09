@@ -4189,3 +4189,42 @@ body {
   .tk-row { grid-template-columns: 1fr; }
   .node-pick-list { grid-template-columns: 1fr; max-height: 300px; }
 }
+
+
+/* 1.0.8：QQ 机器人控制页独立布局。.form-group 默认是 auto-fit 网格，
+   子项会被拆成多列导致日志被压扁；这里整块改成块级 + 内部自管网格。 */
+#qqbot .form-group.qqbot-group { display: block; }
+.qqbot-status {
+  display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: center;
+  line-height: 1.7; font-size: 13px;
+}
+.qqbot-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.qqbot-actions button { min-width: 96px; }
+.qqbot-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px 14px; margin-top: 12px;
+}
+.qqbot-grid .tk-field { width: 100%; }
+.qqbot-grid .qqbot-wide { grid-column: 1 / -1; }
+.qqbot-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-top: 12px; }
+.qqbot-inline .tk-field { flex: 1 1 320px; }
+.tk-field textarea {
+  width: 100%; min-width: 0; box-sizing: border-box; resize: vertical;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel-soft); color: var(--text); font-size: 13px;
+}
+.qqbot-box {
+  width: 100%; box-sizing: border-box; margin: 6px 0 0;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel-soft); color: var(--text);
+  max-height: 220px; overflow: auto; white-space: pre-wrap;
+  overflow-wrap: anywhere; word-break: break-word;
+  font-size: 12px; line-height: 1.55; min-height: 46px;
+}
+.qqbot-note { margin-top: 12px; }
+@media (max-width: 620px) {
+  .qqbot-grid { grid-template-columns: 1fr; }
+  .qqbot-actions button { flex: 1 1 45%; }
+}
+
+.qqbot-qr { width: 200px; height: 200px; image-rendering: pixelated; border: 1px solid var(--line); border-radius: 8px; background: #fff; }

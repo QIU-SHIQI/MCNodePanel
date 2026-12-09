@@ -1,4 +1,4 @@
-plugins {
+﻿plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -28,8 +28,8 @@ android {
         applicationId = "com.mcserver.node.compose"
         minSdk = 26
         targetSdk = 35
-        versionCode = 33
-        versionName = "1.0.6"
+        versionCode = 41
+        versionName = "1.1.3"
     }
 
     buildTypes {

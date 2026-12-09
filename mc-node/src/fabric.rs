@@ -33,11 +33,11 @@ pub const INSTALLER_SERVER_LAUNCHER: &str = "net.fabricmc.installer.ServerLaunch
 
 /// 内置兜底版本列表：面板与设备都连不上 meta API 时用它，避免下拉框空白。
 /// 0.5.2：兜底列表按 Fabric Meta 实测数据重排。Mojang 已改用年份版本制，
-/// 26.3 / 26.2 / 26.1 … 是真实的官方稳定版（且 26.3 当前最新），必须排在
+/// 26.4 / 26.3 / 26.2 / 26.1 … 是真实的官方稳定版（26.4 为当前最新），必须排在
 /// 1.21.x 前面；此前把 26.x 误当作本项目内部版本号过滤掉，属于错误认知。
 /// 离线兜底只放稳定版（快照需要联网拿 Mojang 清单才能装）。
 pub const FALLBACK_GAME_VERSIONS: &[&str] = &[
-    "26.3", "26.2", "26.1.2", "26.1.1", "26.1",
+    "26.4", "26.3", "26.2", "26.1.2", "26.1.1", "26.1",
     "1.21.11", "1.21.10", "1.21.9", "1.21.8", "1.21.7", "1.21.6", "1.21.5",
     "1.21.4", "1.21.3", "1.21.2", "1.21.1", "1.21", "1.20.6", "1.20.5", "1.20.4", "1.20.3",
     "1.20.2", "1.20.1", "1.20", "1.19.4", "1.19.3", "1.19.2", "1.19.1", "1.19", "1.18.2",
@@ -49,10 +49,18 @@ pub const FALLBACK_GAME_VERSIONS: &[&str] = &[
     "1.2.3", "1.2.2", "1.2.1", "1.1", "1.0",
 ];
 
-/// 0.9.0：Java 服务端核心统一走 JVM + jar 启动流程。
+/// Java 服务端核心统一走 JVM + jar 启动流程。
 /// fabric / paper / purpur / vanilla / spigot / quilt 都只需一个可执行 jar，
 /// 由 resolve_launch 读 MANIFEST 的 Main-Class 后启动。
-pub const JAVA_CORE_ENGINES: [&str; 6] = ["fabric", "paper", "purpur", "vanilla", "spigot", "quilt"];
+/// 1.1.2：nukkit / powernukkit 是 Java 实现的基岩版服务端（兼容基岩客户端协议），
+/// 同样只需一个 jar，可直接在手机 JVM 上运行——这是 arm64 手机上唯一能跑的基岩服方案。
+pub const JAVA_CORE_ENGINES: [&str; 8] = [
+    "fabric", "paper", "purpur", "vanilla", "spigot", "quilt", "nukkit", "powernukkit",
+];
+
+/// 官方 BDS 只有 Linux x86_64 二进制，arm64 手机无法原生运行。
+/// 仅用于面板标注与提示；不进入 JVM 启动流程。
+pub const BEDROCK_BDS_ENGINES: [&str; 2] = ["bedrock", "bds"];
 
 pub fn is_fabric(engine: &str) -> bool {
     JAVA_CORE_ENGINES
@@ -61,9 +69,14 @@ pub fn is_fabric(engine: &str) -> bool {
 }
 
 pub fn is_pure_jar_core(engine: &str) -> bool {
-    ["paper", "purpur", "vanilla", "spigot", "quilt"]
+    ["paper", "purpur", "vanilla", "spigot", "quilt", "nukkit", "powernukkit"]
         .iter()
         .any(|value| engine.eq_ignore_ascii_case(value))
+}
+
+pub fn is_bedrock(engine: &str) -> bool {
+    is_pure_jar_core(engine)
+        && ["nukkit", "powernukkit"].iter().any(|v| engine.eq_ignore_ascii_case(v))
 }
 
 /// Fabric 官方 launcher jar 下载地址（fabricmc.net/use/server 页面同款直链）。

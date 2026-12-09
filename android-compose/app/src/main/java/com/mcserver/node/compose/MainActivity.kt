@@ -126,6 +126,8 @@ class MainActivity : ComponentActivity() {
         ThemeStore.load(this)
         ApiKeyStore.load(this)
         QqOfficialEngine.Store.load(this)
+        // 1.0.7：浏览器面板通过节点桥接 API 操作 QQ 机器人，App 内轮询执行。
+        QqBotBridge.start(this)
         if (QqOfficialEngine.Store.config.autoStart) {
             QqOfficialEngine.start(this)
         }

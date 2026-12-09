@@ -192,4 +192,22 @@ object QrCode {
         }
         return bmp.asImageBitmap()
     }
+
+    /** 1.0.9：生成 data URL，供浏览器面板直接显示动态二维码。 */
+    fun dataUrl(text: String, px: Int = 7): String {
+        val m = matrix(text)
+        val n = m.size
+        val bmp = Bitmap.createBitmap(n * px, n * px, Bitmap.Config.ARGB_8888)
+        for (y in 0 until n) for (x in 0 until n) {
+            val c = if (m[y][x]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+            for (py in 0 until px) for (pxx in 0 until px) bmp.setPixel(x * px + pxx, y * px + py, c)
+        }
+        val out = java.io.ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        bmp.recycle()
+        return "data:image/png;base64," + android.util.Base64.encodeToString(
+            out.toByteArray(), android.util.Base64.NO_WRAP
+        )
+    }
+
 }

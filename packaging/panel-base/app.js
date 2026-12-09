@@ -2402,9 +2402,9 @@
     });
     if (!node.options.length) {
       var fallback = document.createElement('option');
-      fallback.value = '26.3';
-      fallback.textContent = '26.3';
-      fallback.setAttribute('data-version', '26.3');
+      fallback.value = '26.4';
+      fallback.textContent = '26.4';
+      fallback.setAttribute('data-version', '26.4');
       node.appendChild(fallback);
     }
   }
@@ -2463,8 +2463,13 @@
     $('setup-log').textContent = '';
     $('setup-net').textContent = '正在检查手机网络与 Fabric 官方版本列表…';
     $('setup-title').textContent = '在线搭建 · ' + (item.name || item.id);
-    // Paper / Purpur / Vanilla 直接下官方 jar，不需要 Loader / Installer。
-    var pureJar = item.engine && String(item.engine).toLowerCase() !== 'fabric';
+    // Paper / Purpur / Vanilla / Nukkit / PowerNukkit 直接下官方 jar，不需要 Loader / Installer。
+    var engineLower = item.engine ? String(item.engine).toLowerCase() : '';
+    var pureJar = engineLower && engineLower !== 'fabric';
+    if (engineLower === 'nukkit' || engineLower === 'powernukkit') {
+      $('setup-net').textContent = '基岩版服务端（Java 实现）：将下载官方 Nukkit / PowerNukkit jar，兼容基岩客户端，手机 JVM 可直接运行。';
+      setupLog('基岩版：官方 BDS 是 x86_64 二进制，arm64 手机无法运行；这里用 Java 实现的 Nukkit/PowerNukkit。');
+    }
     $('setup-loader-label').classList.toggle('hidden', pureJar);
     $('setup-installer-label').classList.toggle('hidden', pureJar);
     $('setup-start').disabled = false;
@@ -2497,10 +2502,11 @@
       setSetupProgress(0, '使用内置版本列表', '待开始', 'warn');
       $('setup-count').textContent = '内置兜底列表';
       fillSelect($('setup-game'), [
-        { version: '26.3', stable: true }, { version: '26.2', stable: true },
-        { version: '26.1', stable: true }, { version: '1.21.11', stable: true },
-        { version: '1.21.1', stable: true }, { version: '1.20.1', stable: true }
-      ], '26.3');
+        { version: '26.4', stable: true }, { version: '26.3', stable: true },
+        { version: '26.2', stable: true }, { version: '26.1', stable: true },
+        { version: '1.21.11', stable: true }, { version: '1.21.1', stable: true },
+        { version: '1.20.1', stable: true }
+      ], '26.4');
       fillSelect($('setup-loader'), ['0.20.1', '0.19.5', '0.16.9'], '0.20.1');
       fillSelect($('setup-installer'), ['1.1.2', '1.1.1', '1.0.3'], '1.1.2');
       filterSetupVersions('');
@@ -2663,7 +2669,9 @@
     if (engine !== 'horizon' && engine !== 'pumpkin') {
       var names = {
         fabric: 'Fabric', paper: 'Paper', purpur: 'Purpur',
-        vanilla: 'Vanilla', spigot: 'Spigot', quilt: 'Quilt'
+        vanilla: 'Vanilla', spigot: 'Spigot', quilt: 'Quilt',
+        nukkit: 'Nukkit（基岩）', powernukkit: 'PowerNukkit（基岩）',
+        bds: 'BDS（基岩·仅文件）', bedrock: 'Bedrock（基岩）'
       };
       var game = item.game_version ? ' ' + item.game_version : '';
       var loader = (engine === 'fabric' && item.loader_version)
@@ -2726,15 +2734,17 @@
     var games = state.fabricGames;
     if (!state.fabricLoaded) {
       select.innerHTML = '';
-      addOption(select, '26.3', '正在获取版本列表…');
+      addOption(select, '26.4', '正在获取版本列表…');
       games = await loadFabricGames(info);
     }
     select.innerHTML = '';
-    var list = games && games.length ? games : (info && info.fallback_game_versions) || ['26.3'];
+    var list = games && games.length ? games : (info && info.fallback_game_versions) || ['26.4'];
     for (var i = 0; i < list.length; i++) {
       addOption(select, list[i], list[i]);
     }
-    if (list.indexOf('26.3') >= 0) {
+    if (list.indexOf('26.4') >= 0) {
+      select.value = '26.4';
+    } else if (list.indexOf('26.3') >= 0) {
       select.value = '26.3';
     }
     rememberFabricPick();
@@ -2743,7 +2753,7 @@
   // 0.3.3：不再向 meta.fabricmc.net 拉取版本列表，直接用内置版本，全程零联网。
   async function loadFabricGames(info) {
     state.fabricLoaded = true;
-    var fallback = (info && info.fallback_game_versions) || ['26.3'];
+    var fallback = (info && info.fallback_game_versions) || ['26.4'];
     state.fabricGames = fallback;
     return fallback;
   }
@@ -4622,6 +4632,12 @@
     hideAllDrawers($('qqbot'));
     show($('qqbot'));
     setActiveNav('qqbot');
+    qqCfgFilled = false;
+    refreshQqStatus();
+    if (qqStatusTimer) { clearInterval(qqStatusTimer); }
+    qqStatusTimer = setInterval(function () {
+      if ($('qqbot') && !$('qqbot').classList.contains('hidden')) { refreshQqStatus(); }
+    }, 2500);
     var nav = $('mobile-nav');
     if (nav) {
       Array.prototype.forEach.call(nav.querySelectorAll('.mnav'), function (button) {
@@ -4630,9 +4646,160 @@
     }
   }
 
+  var qqStatusTimer = null;
+  var qqCfgFilled = false;
+  var qqLastAppId = '';
+
+  async function qqAction(action, payload) {
+    try {
+      await api('POST', '/api/qqbot/command', { action: action, payload: payload || {} });
+      setTimeout(refreshQqStatus, 1800);
+    } catch (error) {
+      toast('操作失败：' + error.message, true);
+    }
+  }
+
+  async function refreshQqStatus() {
+    if (!$('qqctl-state')) { return; }
+    try {
+      var s = await api('GET', '/api/qqbot/status');
+      if (!s) { return; }
+      $('qqctl-state').textContent = (s.running ? '● 已连接' : '○ ' + (s.state || '未启动'))
+        + ' · ' + (s.detail || '')
+        + '　收 ' + (s.received || 0) + ' / 回 ' + (s.replied || 0) + ' / 错 ' + (s.errors || 0);
+      $('qqctl-logs').textContent = (s.logs && s.logs.length) ? s.logs.slice(-100).join('\n') : '暂无日志';
+      if (s.queryResult) { $('qqctl-result').textContent = s.queryResult; }
+      if (s.llmTestResult) { $('qqctl-llmtest').textContent = s.llmTestResult; }
+      qqApplyLocked(!!s.locked);
+      if ($('qqbind-status')) {
+        $('qqbind-status').textContent = s.bindStatus || '未创建';
+        $('qqbind-result').textContent = s.bindResult || '未绑定';
+        var wrap = $('qqbind-qr-wrap');
+        if (s.bindQr) {
+          $('qqbind-qr').src = s.bindQr;
+          wrap.classList.remove('hidden');
+        } else {
+          wrap.classList.add('hidden');
+        }
+      }
+      var c = s.config || {};
+      if (!qqCfgFilled) {
+        $('qqctl-appid').value = c.appId || '';
+        $('qqctl-provider').value = c.provider || 'DeepSeek';
+        $('qqctl-model').value = c.model || '';
+        $('qqctl-apibase').value = c.apiBase || '';
+        $('qqctl-prompt').value = c.systemPrompt || '';
+        $('qqctl-rounds').value = (c.memoryRounds == null ? 6 : c.memoryRounds);
+        $('qqctl-autostart').checked = !!c.autoStart;
+        if ($('qqctl-admins')) { $('qqctl-admins').value = c.adminOpenIds || ''; }
+        if ($('qqctl-blacklist')) { $('qqctl-blacklist').value = c.blacklistIds || ''; }
+        if ($('qqctl-whitelist')) { $('qqctl-whitelist').value = c.whitelistIds || ''; }
+        if ($('qqctl-wl-enable')) { $('qqctl-wl-enable').checked = !!c.whitelistEnabled; }
+        if ($('qqctl-admin-bypass-group')) { $('qqctl-admin-bypass-group').checked = c.adminsBypassGroupWhitelist !== false; }
+        if ($('qqctl-admin-bypass-private')) { $('qqctl-admin-bypass-private').checked = c.adminsBypassPrivateWhitelist !== false; }
+        qqLastAppId = c.appId || '';
+        qqCfgFilled = true;
+      } else {
+        // 面板扫码回填后同步 AppID，但不要覆盖用户正在输入的内容。
+        var savedAppId = c.appId || '';
+        if (savedAppId !== qqLastAppId && document.activeElement !== $('qqctl-appid')) {
+          $('qqctl-appid').value = savedAppId;
+          qqLastAppId = savedAppId;
+        }
+      }
+      // 1.1.2：访问控制双端同步——App 端改动后浏览器自动刷新（不覆盖正在输入的字段）。
+      var aclIds = ['qqctl-admins', 'qqctl-blacklist', 'qqctl-whitelist'];
+      aclIds.forEach(function (id) {
+        var el = $(id);
+        if (!el || document.activeElement === el) { return; }
+        var key = id === 'qqctl-admins' ? 'adminOpenIds'
+          : (id === 'qqctl-blacklist' ? 'blacklistIds' : 'whitelistIds');
+        var val = c[key] || '';
+        if (el.value !== val) { el.value = val; }
+      });
+      [['qqctl-wl-enable', 'whitelistEnabled', false],
+       ['qqctl-admin-bypass-group', 'adminsBypassGroupWhitelist', true],
+       ['qqctl-admin-bypass-private', 'adminsBypassPrivateWhitelist', true]].forEach(function (pair) {
+        var el = $(pair[0]);
+        if (!el) { return; }
+        var val = c[pair[1]] === undefined ? pair[2] : !!c[pair[1]];
+        if (el.checked !== val) { el.checked = val; }
+      });
+      if (c.hasAppSecret) { $('qqctl-secret').placeholder = '已配置，留空不修改'; }
+      if (c.hasApiKey) { $('qqctl-apikey').placeholder = '已配置，留空不修改'; }
+    } catch (error) {
+      $('qqctl-state').textContent = '状态读取失败：' + error.message;
+    }
+  }
+
+  function qqApplyLocked(locked) {
+    if (!$('qqctl-lock')) { return; }
+    $('qqctl-lock').textContent = locked ? '已锁定' : '未锁定';
+    $('qqctl-lock').className = locked ? 'node-tag used' : 'node-tag';
+    // 1.1.2：锁定只限制机器人凭证；大模型与访问控制独立保存，不受影响。
+    ['qqctl-appid', 'qqctl-secret', 'qqctl-autostart',
+     'qqctl-save-creds', 'qqctl-save-creds-restart'].forEach(function (id) {
+      var el = $(id);
+      if (el) { el.disabled = !!locked; }
+    });
+  }
+
+  function qqCollectCredentials() {
+    var payload = {
+      appId: $('qqctl-appid').value.trim(),
+      autoStart: !!$('qqctl-autostart').checked
+    };
+    if ($('qqctl-secret').value) { payload.appSecret = $('qqctl-secret').value; }
+    return payload;
+  }
+
+  function qqCollectLlm() {
+    var payload = {
+      provider: $('qqctl-provider').value,
+      apiBase: $('qqctl-apibase').value.trim(),
+      model: $('qqctl-model').value.trim(),
+      systemPrompt: $('qqctl-prompt').value,
+      memoryRounds: parseInt($('qqctl-rounds').value, 10) || 0
+    };
+    if ($('qqctl-apikey').value) { payload.apiKey = $('qqctl-apikey').value; }
+    return payload;
+  }
+
+  function qqSaveCredentials(restart) {
+    var payload = qqCollectCredentials();
+    payload.restart = !!restart;
+    qqAction('save_credentials', payload);
+    if (payload.appSecret) { $('qqctl-secret').value = ''; }
+    toast(restart ? '凭证已保存，正在重连…' : '凭证已保存');
+  }
+
+  function qqSaveLlm() {
+    var payload = qqCollectLlm();
+    qqAction('save_llm', payload);
+    if (payload.apiKey) { $('qqctl-apikey').value = ''; }
+    toast('大模型配置已保存');
+  }
+
+  function qqCollectAcl() {
+    return {
+      adminOpenIds: $('qqctl-admins') ? $('qqctl-admins').value.trim() : '',
+      blacklistIds: $('qqctl-blacklist') ? $('qqctl-blacklist').value.trim() : '',
+      whitelistIds: $('qqctl-whitelist') ? $('qqctl-whitelist').value.trim() : '',
+      whitelistEnabled: !!($('qqctl-wl-enable') && $('qqctl-wl-enable').checked),
+      adminsBypassGroupWhitelist: !$('qqctl-admin-bypass-group') || !!$('qqctl-admin-bypass-group').checked,
+      adminsBypassPrivateWhitelist: !$('qqctl-admin-bypass-private') || !!$('qqctl-admin-bypass-private').checked
+    };
+  }
+
+  function qqSaveAcl() {
+    qqAction('save_acl', qqCollectAcl());
+    toast('访问控制已保存');
+  }
+
   function bindQqBot() {
     if (!$('qqbot')) { return; }
     $('qqbot-close').onclick = function () {
+      if (qqStatusTimer) { clearInterval(qqStatusTimer); qqStatusTimer = null; }
       hide($('qqbot'));
       setActiveNav('back');
     };
@@ -4642,6 +4809,45 @@
     $('qqbot-open-docs').onclick = function () {
       window.open('https://bot.q.qq.com/wiki/develop/api-v2/', '_blank', 'noopener');
     };
+    if (!$('qqctl-start')) { return; }
+    $('qqctl-start').onclick = function () { qqAction('start'); toast('启动命令已下发'); };
+    $('qqctl-stop').onclick = function () { qqAction('stop'); toast('停止命令已下发'); };
+    $('qqctl-refresh').onclick = refreshQqStatus;
+    $('qqctl-clearlogs').onclick = function () { qqAction('clear_logs'); };
+    if ($('qqctl-help')) {
+      $('qqctl-help').onclick = function () {
+        $('qqctl-result').textContent = '获取中…';
+        qqAction('query', { command: '/help' });
+      };
+    }
+    $('qqctl-run').onclick = function () {
+      var command = $('qqctl-cmd').value.trim();
+      if (!command) { toast('请输入指令', true); return; }
+      $('qqctl-result').textContent = '执行中…';
+      qqAction('query', { command: command });
+    };
+    if ($('qqbind-start')) {
+      $('qqbind-start').onclick = function () { qqAction('bind_create'); };
+      $('qqbind-refresh').onclick = function () { qqAction('bind_create'); };
+      $('qqbind-cancel').onclick = function () { qqAction('bind_cancel'); };
+      $('qqbind-unlock').onclick = function () { qqAction('unlock_bot'); toast('解锁命令已下发'); };
+    }
+    $('qqctl-test').onclick = function () {
+      $('qqctl-llmtest').textContent = '测试中…';
+      qqAction('test_llm', qqCollectLlm());
+    };
+    $('qqctl-save-creds').onclick = function () { qqSaveCredentials(false); };
+    $('qqctl-save-creds-restart').onclick = function () { qqSaveCredentials(true); };
+    $('qqctl-save-llm').onclick = function () { qqSaveLlm(); };
+    if ($('qqctl-save-acl')) { $('qqctl-save-acl').onclick = qqSaveAcl; }
+    if ($('qqctl-add-admin')) {
+      $('qqctl-add-admin').onclick = function () {
+        var raw = $('qqctl-admins') ? $('qqctl-admins').value.trim() : '';
+        if (!raw) { toast('请先填入会话 ID'); return; }
+        qqAction('add_admin', { openId: raw });
+        toast('已下发添加管理员命令');
+      };
+    }
   }
 
   function openTunnelPage() {

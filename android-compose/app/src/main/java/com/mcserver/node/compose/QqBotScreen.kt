@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -50,21 +51,32 @@ import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** QQ 官方机器人配置页（1.0.4）。合规、不封号，手机无需公网地址。 */
+/** QQ 官方机器人配置页（1.0.10）：凭证与大模型分开配置、分开保存。 */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun QqBotScreen(toast: (String) -> Unit) {
     val context = LocalContext.current
-    var cfg by remember { mutableStateOf(QqOfficialEngine.Store.config) }
+    var cred by remember { mutableStateOf(QqOfficialEngine.Store.config) }
+    var llm by remember { mutableStateOf(QqOfficialEngine.Store.config) }
+    var lastStored by remember { mutableStateOf(QqOfficialEngine.Store.config) }
     var state by remember { mutableStateOf(QqOfficialEngine.state) }
     var detail by remember { mutableStateOf(QqOfficialEngine.detail) }
     var stats by remember { mutableIntStateOf(0) }
     var logVersion by remember { mutableIntStateOf(0) }
     var showCreate by remember { mutableStateOf(false) }
     var providerExpanded by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         while (true) {
+            // 面板/扫码弹窗保存了新凭证时，同步到本机页面（不覆盖用户未保存的编辑，
+            // 除非 Store 里的配置确实被外部替换过）。
+            val stored = QqOfficialEngine.Store.config
+            if (stored !== lastStored) {
+                lastStored = stored
+                cred = stored
+                llm = stored
+            }
             state = QqOfficialEngine.state
             detail = QqOfficialEngine.detail
             stats = QqOfficialEngine.received + QqOfficialEngine.replied * 1000 + QqOfficialEngine.errors * 1000000
@@ -73,19 +85,83 @@ fun QqBotScreen(toast: (String) -> Unit) {
         }
     }
 
-    fun save() {
-        QqOfficialEngine.Store.save(context, cfg)
-        toast("配置已保存到本机")
+    fun syncFromStore() {
+        val stored = QqOfficialEngine.Store.config
+        lastStored = stored
+        cred = stored
+        llm = stored
+    }
+
+    /** 1.1.2：访问控制独立保存，不受凭证锁定影响。 */
+    fun saveAcl() {
+        val base = QqOfficialEngine.Store.config
+        QqOfficialEngine.Store.save(context, base.copy(
+            adminOpenIds = cred.adminOpenIds.trim(),
+            blacklistIds = cred.blacklistIds.trim(),
+            whitelistIds = cred.whitelistIds.trim(),
+            whitelistEnabled = cred.whitelistEnabled,
+            adminsBypassGroupWhitelist = cred.adminsBypassGroupWhitelist,
+            adminsBypassPrivateWhitelist = cred.adminsBypassPrivateWhitelist
+        ))
+        syncFromStore()
+        toast("访问控制已保存")
+    }
+
+    /** 只保存机器人凭证与触发规则；大模型字段不参与。 */
+    fun saveCredentials(restart: Boolean = false) {
+        val base = QqOfficialEngine.Store.config
+        if (base.locked) {
+            toast("凭证已锁定，请先解锁")
+            return
+        }
+        val next = base.copy(
+            appId = cred.appId.trim(),
+            appSecret = cred.appSecret,
+            autoStart = cred.autoStart,
+            groupAtOnly = cred.groupAtOnly,
+            enablePrivate = cred.enablePrivate,
+            adminOpenIds = cred.adminOpenIds.trim()
+        )
+        QqOfficialEngine.Store.save(context, next)
+        syncFromStore()
+        if (restart) QqOfficialEngine.restartIfRunning(context)
+        toast(if (restart) "凭证已保存，正在重连…" else "机器人凭证已保存")
+    }
+
+    /** 只保存大模型配置；凭证锁定也能改，不会覆盖凭证。 */
+    fun saveLlm() {
+        val base = QqOfficialEngine.Store.config
+        val next = base.copy(
+            provider = llm.provider,
+            apiBase = llm.apiBase.trim(),
+            apiKey = llm.apiKey,
+            model = llm.model.trim(),
+            systemPrompt = llm.systemPrompt,
+            memoryRounds = llm.memoryRounds
+        )
+        QqOfficialEngine.Store.save(context, next)
+        syncFromStore()
+        toast("大模型配置已保存")
+    }
+
+    fun unlock() {
+        QqOfficialEngine.Store.save(context, QqOfficialEngine.Store.config.copy(locked = false))
+        syncFromStore()
+        toast("已解锁，可修改凭证")
     }
 
     fun toggle() {
+        val base = QqOfficialEngine.Store.config
         if (QqOfficialEngine.isRunning()) {
             QqOfficialEngine.stop()
             toast("机器人已停止")
         } else {
-            QqOfficialEngine.Store.save(context, cfg)
+            if (base.appId.isBlank() || base.appSecret.isBlank()) {
+                toast("请先保存机器人凭证")
+                return
+            }
             QqOfficialEngine.start(context)
-            toast("机器人启动中")
+            toast("机器人启动中（使用已保存配置）")
         }
     }
 
@@ -118,7 +194,7 @@ fun QqBotScreen(toast: (String) -> Unit) {
                     containerColor = if (running) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)) {
                 Text(if (running) "停止机器人" else "启动机器人")
             }
-            Text("官方协议接入，合规不封号；App 会持有唤醒锁防止息屏断线。",
+            Text("官方协议接入，合规不封号；App 会持有唤醒锁防止息屏断线。请先分别保存凭证和大模型配置，再启动。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
@@ -126,25 +202,41 @@ fun QqBotScreen(toast: (String) -> Unit) {
             Button(onClick = { showCreate = true }, modifier = Modifier.fillMaxWidth()) {
                 Text("创建机器人")
             }
-            Text("扫码绑定 → 配置大模型 → 启动 → 群里 @机器人 即可。",
+            Text("扫码绑定只写入 AppID / AppSecret；大模型请在下方单独配置。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             TextButton(onClick = { openUrl("https://bot.q.qq.com/wiki/develop/api-v2/") }) { Text("查看官方接入文档 →") }
         }
 
-        SectionCard("② QQ 机器人凭证") {
-            OutlinedTextField(cfg.appId, { cfg = cfg.copy(appId = it) },
-                label = { Text("AppID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(cfg.appSecret, { cfg = cfg.copy(appSecret = it) },
+        SectionCard("② 机器人凭证（独立保存）") {
+            Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (cred.locked) "● 已锁定（扫码创建后自动锁定）" else "○ 未锁定",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (cred.locked) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant)
+                if (cred.locked) {
+                    TextButton(onClick = ::unlock) { Text("解锁配置") }
+                }
+            }
+            OutlinedTextField(cred.appId, { cred = cred.copy(appId = it) }, enabled = !cred.locked,
+                label = { Text("AppID（开放平台开发设置里的纯数字）") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(cred.appSecret, { cred = cred.copy(appSecret = it) }, enabled = !cred.locked,
                 label = { Text("AppSecret") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-            Text("凭证只保存在本机，不会上传到节点。AppSecret 泄露后他人可完全控制机器人，请勿外传。",
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { saveCredentials(false) }, enabled = !cred.locked,
+                    modifier = Modifier.weight(1f)) { Text("保存凭证") }
+                OutlinedButton(onClick = { saveCredentials(true) }, enabled = !cred.locked,
+                    modifier = Modifier.weight(1f)) { Text("保存并重启") }
+            }
+            Text("凭证只保存在本机，不会上传到节点。修改凭证后会自动丢弃旧 token 并重连。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        SectionCard("③ 大模型（兼容主流厂商）") {
+        SectionCard("③ 大模型配置（独立保存，锁定也能改）") {
             ExposedDropdownMenuBox(expanded = providerExpanded, onExpandedChange = { providerExpanded = it }) {
                 OutlinedTextField(
-                    value = cfg.provider, onValueChange = {}, readOnly = true,
+                    value = llm.provider, onValueChange = {}, readOnly = true,
                     label = { Text("模型厂商（选后自动填地址与模型）") },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(providerExpanded) },
                     modifier = Modifier.fillMaxWidth().menuAnchor()
@@ -152,45 +244,78 @@ fun QqBotScreen(toast: (String) -> Unit) {
                 ExposedDropdownMenu(expanded = providerExpanded, onDismissRequest = { providerExpanded = false }) {
                     QqOfficialEngine.PROVIDERS.forEach { preset ->
                         DropdownMenuItem(text = { Text(preset.name) }, onClick = {
-                            cfg = cfg.copy(provider = preset.name, apiBase = preset.apiBase, model = preset.model)
+                            llm = llm.copy(provider = preset.name, apiBase = preset.apiBase, model = preset.model)
                             providerExpanded = false
                         })
                     }
                 }
             }
-            OutlinedTextField(cfg.apiBase, { cfg = cfg.copy(apiBase = it) },
-                label = { Text("API 地址") }, singleLine = true,
-                modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(cfg.apiKey, { cfg = cfg.copy(apiKey = it) },
+            OutlinedTextField(llm.apiBase, { llm = llm.copy(apiBase = it) },
+                label = { Text("API 地址") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(llm.apiKey, { llm = llm.copy(apiKey = it) },
                 label = { Text("API Key") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(cfg.model, { cfg = cfg.copy(model = it) },
+            OutlinedTextField(llm.model, { llm = llm.copy(model = it) },
                 label = { Text("模型名，如 deepseek-chat") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(cfg.systemPrompt, { cfg = cfg.copy(systemPrompt = it) },
+            OutlinedTextField(llm.systemPrompt, { llm = llm.copy(systemPrompt = it) },
                 label = { Text("系统提示词") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(cfg.memoryRounds.toString(),
-                { cfg = cfg.copy(memoryRounds = it.toIntOrNull()?.coerceIn(0, 20) ?: 0) },
+            OutlinedTextField(llm.memoryRounds.toString(),
+                { llm = llm.copy(memoryRounds = it.toIntOrNull()?.coerceIn(0, 20) ?: 0) },
                 label = { Text("记忆轮数（0-20）") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = {
+                    scope.launch { toast(QqOfficialEngine.testConnection(llm)) }
+                }, modifier = Modifier.weight(1f)) { Text("测试模型连接") }
+                Button(onClick = ::saveLlm, modifier = Modifier.weight(1f)) { Text("保存大模型配置") }
+            }
         }
 
-        SectionCard("④ 触发规则") {
+        SectionCard("④ 触发规则（随凭证保存）") {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(cfg.groupAtOnly, { cfg = cfg.copy(groupAtOnly = it) })
+                Checkbox(cred.groupAtOnly, { cred = cred.copy(groupAtOnly = it) })
                 Text("群聊需要 @机器人 才回复（官方机器人天然只收 @消息）")
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(cfg.enablePrivate, { cfg = cfg.copy(enablePrivate = it) })
+                Checkbox(cred.enablePrivate, { cred = cred.copy(enablePrivate = it) })
                 Text("响应私聊消息")
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(cfg.autoStart, { cfg = cfg.copy(autoStart = it) })
-                Text("App 启动时自动连接（需先保存）")
+                Checkbox(cred.autoStart, { cred = cred.copy(autoStart = it) })
+                Text("App 启动时自动连接（需先保存凭证）")
             }
+            Text("群聊里群主 / 管理员自动获得管理权限。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = { saveCredentials(false) }) { Text("保存触发规则与凭证") }
         }
 
-        Button(onClick = ::save, modifier = Modifier.fillMaxWidth()) { Text("保存配置") }
+        SectionCard("⑤ 访问控制（独立保存，不受凭证锁定影响）") {
+            OutlinedTextField(cred.adminOpenIds, { cred = cred.copy(adminOpenIds = it) },
+                label = { Text("管理员 ID（逗号分隔，私聊发 /sid 获取）") },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            Text("给机器人私聊发 /sid 获取你的会话 ID，填进上面即可获得管理权限；群聊群主/管理员自动放行。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedTextField(cred.blacklistIds, { cred = cred.copy(blacklistIds = it) },
+                label = { Text("黑名单 ID（逗号分隔，优先于白名单，管理员也不豁免）") },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(cred.whitelistEnabled, { cred = cred.copy(whitelistEnabled = it) })
+                Text("启用白名单（只允许名单内会话）")
+            }
+            OutlinedTextField(cred.whitelistIds, { cred = cred.copy(whitelistIds = it) },
+                label = { Text("白名单 ID（逗号分隔，留空代表不启用）") },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(cred.adminsBypassGroupWhitelist, { cred = cred.copy(adminsBypassGroupWhitelist = it) })
+                Text("管理员群消息无视白名单")
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(cred.adminsBypassPrivateWhitelist, { cred = cred.copy(adminsBypassPrivateWhitelist = it) })
+                Text("管理员私聊消息无视白名单")
+            }
+            Button(onClick = ::saveAcl, modifier = Modifier.fillMaxWidth()) { Text("保存访问控制") }
+        }
 
         SectionCard("运行日志（最近 100 条）") {
             TextButton(onClick = {
@@ -208,19 +333,25 @@ fun QqBotScreen(toast: (String) -> Unit) {
             }
         }
 
-        Text("内置指令：/help 帮助，/clear 清除当前会话记忆。官方机器人仅在你有管理权限的群生效。",
+        Text("内置指令：/help 查看全部；查询 /status、/servers、/online、/backups、/logs；管理 /start、/stop、/restart、/backup、/cmd；玩家 /kick、/ban、/op、/gamemode、/tp、/whitelist 等。变更类指令仅管理员可用，由本机 App 直连节点执行，密钥不进聊天。",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 
     if (showCreate) {
         CreateBotDialog(
-            current = cfg,
+            current = QqOfficialEngine.Store.config,
             onDismiss = { showCreate = false },
-            onSave = { botId, updated ->
-                cfg = updated.copy()
-                QqOfficialEngine.Store.save(context, cfg)
+            onSave = { _, appId, appSecret, boundByQr ->
+                val base = QqOfficialEngine.Store.config
+                val next = base.copy(
+                    appId = appId,
+                    appSecret = appSecret,
+                    locked = boundByQr || base.locked
+                )
+                QqOfficialEngine.Store.save(context, next)
+                syncFromStore()
                 showCreate = false
-                toast("机器人「$botId」已保存，接着配置大模型并启动")
+                toast(if (boundByQr) "机器人已绑定并自动锁定凭证" else "机器人凭证已保存")
             },
             openUrl = ::openUrl
         )
@@ -228,20 +359,15 @@ fun QqBotScreen(toast: (String) -> Unit) {
 }
 
 /**
- * 「创建机器人」弹窗 —— 照搬 LangBot Cloud 同款布局：
- * ① 选择消息平台类别（下拉）② 选择创建方式（扫码一键创建 / 手动创建）
- * ③ 机器人 ID ④ 手机 QQ 扫码二维码 + 等待扫码确认 ⑤ 配置文件（可选）⑥ 取消 / 保存。
- *
- * 说明：扫码二维码指向 QQ 开放平台官方登录/创建页（真实可扫）。二维码本身不能像
- * LangBot Cloud 那样把凭证自动回传到本机（那是它的私有云端服务），所以扫码后
- * 在开放平台完成创建，把 AppID / AppSecret 回填到下方「配置文件」即可。
+ * 「创建机器人」弹窗：只处理 QQ 平台凭证（扫码 / 手动），大模型配置移到主页面独立卡片。
+ * 扫码走 q.qq.com 官方 create_bind_task / poll_bind_result，成功后本地解密得到 AppID/AppSecret。
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun CreateBotDialog(
     current: QqOfficialEngine.Config,
     onDismiss: () -> Unit,
-    onSave: (String, QqOfficialEngine.Config) -> Unit,
+    onSave: (String, String, String, Boolean) -> Unit,
     openUrl: (String) -> Unit
 ) {
     val platforms = listOf("QQ 官方机器人(Websocket,推荐)", "QQ 官方机器人(Webhook)")
@@ -251,14 +377,7 @@ private fun CreateBotDialog(
     var botId by remember { mutableStateOf("default") }
     var appId by remember { mutableStateOf(current.appId) }
     var appSecret by remember { mutableStateOf(current.appSecret) }
-    var showConfig by remember { mutableStateOf(false) }
-    var apiBase by remember { mutableStateOf(current.apiBase) }
-    var apiKey by remember { mutableStateOf(current.apiKey) }
-    var model by remember { mutableStateOf(current.model) }
-    var provider by remember { mutableStateOf(current.provider) }
-    var cfgExpanded by remember { mutableStateOf(false) }
 
-    // 1.0.6：真实扫码绑定状态机 —— create_bind_task -> 动态二维码 -> 轮询 -> 解密凭证。
     var bindTask by remember { mutableStateOf<QqBind.Task?>(null) }
     var bindStatus by remember { mutableStateOf("点下方按钮获取二维码") }
     var bindError by remember { mutableStateOf("") }
@@ -280,11 +399,10 @@ private fun CreateBotDialog(
         }
     }
 
-    // 有任务时每 2 秒轮询一次，扫码成功后自动回填凭证与状态。
     LaunchedEffect(bindTask?.taskId) {
         val task = bindTask ?: return@LaunchedEffect
         while (true) {
-            kotlinx.coroutines.delay(2000)
+            delay(2000)
             val poll = QqBind.poll(task.taskId, task.bindKey)
             when (poll.status) {
                 QqBind.Status.COMPLETED -> {
@@ -304,7 +422,6 @@ private fun CreateBotDialog(
                 }
                 QqBind.Status.ERROR -> {
                     bindError = "轮询失败：${poll.message}"
-                    // 网络抖动不中断，继续轮询
                 }
                 QqBind.Status.PENDING -> {
                     bindStatus = "等待手机 QQ 扫码确认…"
@@ -325,10 +442,7 @@ private fun CreateBotDialog(
             ) {
                 Text("创建机器人", style = MaterialTheme.typography.headlineSmall)
 
-                // ① 选择消息平台类别
                 Text("① 选择消息平台类别", style = MaterialTheme.typography.titleMedium)
-                Text("想把机器人接入到哪里？如 QQ、企业微信、飞书、Discord、Telegram 等。",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
                     OutlinedTextField(
                         value = platform, onValueChange = {}, readOnly = true,
@@ -343,8 +457,7 @@ private fun CreateBotDialog(
                     }
                 }
 
-                // ② 选择创建方式
-                Text("选择创建方式", style = MaterialTheme.typography.titleSmall)
+                Text("② 选择创建方式", style = MaterialTheme.typography.titleSmall)
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { scanMode = true }) {
                     RadioButton(selected = scanMode, onClick = { scanMode = true })
                     Text("扫码一键创建")
@@ -354,7 +467,7 @@ private fun CreateBotDialog(
                     Text("手动创建")
                 }
 
-                OutlinedTextField(botId, { botId = it }, label = { Text("机器人 ID") },
+                OutlinedTextField(botId, { botId = it }, label = { Text("机器人 ID（仅用于区分）") },
                     singleLine = true, modifier = Modifier.fillMaxWidth())
 
                 if (scanMode) {
@@ -385,7 +498,7 @@ private fun CreateBotDialog(
                             color = MaterialTheme.colorScheme.error)
                     }
                     TextButton(onClick = { startBindTask() }) { Text("刷新二维码") }
-                    Text("扫码后手机 QQ 会显示「连接到 QQ Bot」列表，选一个机器人点「连接」即可自动拿到凭证，无需手填。",
+                    Text("扫码后手机 QQ 会显示「连接到 QQ Bot」列表，选一个机器人点「连接」即可自动拿到凭证。大模型请回主页面单独配置。",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     OutlinedTextField(appId, { appId = it }, label = { Text("AppID") },
@@ -395,49 +508,14 @@ private fun CreateBotDialog(
                         modifier = Modifier.fillMaxWidth())
                 }
 
-                // ⑤ 配置文件（可选）
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { showConfig = !showConfig }) {
-                    Text("② 配置文件", style = MaterialTheme.typography.titleMedium)
-                    Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(4.dp)) {
-                        Text("可选", style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                    }
-                    TextButton(onClick = { showConfig = !showConfig }) { Text(if (showConfig) "收起" else "展开") }
-                }
-                if (showConfig) {
-                    ExposedDropdownMenuBox(expanded = cfgExpanded, onExpandedChange = { cfgExpanded = it }) {
-                        OutlinedTextField(
-                            value = provider, onValueChange = {}, readOnly = true,
-                            label = { Text("模型厂商") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(cfgExpanded) },
-                            modifier = Modifier.fillMaxWidth().menuAnchor()
-                        )
-                        ExposedDropdownMenu(expanded = cfgExpanded, onDismissRequest = { cfgExpanded = false }) {
-                            QqOfficialEngine.PROVIDERS.forEach { preset ->
-                                DropdownMenuItem(text = { Text(preset.name) }, onClick = {
-                                    provider = preset.name; apiBase = preset.apiBase; model = preset.model
-                                    cfgExpanded = false
-                                })
-                            }
-                        }
-                    }
-                    OutlinedTextField(apiBase, { apiBase = it }, label = { Text("大模型 API 地址") },
-                        singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(apiKey, { apiKey = it }, label = { Text("API Key") },
-                        singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(model, { model = it }, label = { Text("模型名") },
-                        singleLine = true, modifier = Modifier.fillMaxWidth())
-                }
+                TextButton(onClick = { openUrl("https://q.qq.com/") }) { Text("打开 QQ 开放平台 →") }
 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = onDismiss) { Text("取消") }
                     Button(enabled = appId.isNotBlank() && appSecret.isNotBlank(), onClick = {
-                        val updated = current.copy(appId = appId, appSecret = appSecret,
-                            provider = provider, apiBase = apiBase, apiKey = apiKey, model = model)
-                        onSave(botId.ifBlank { "default" }, updated)
-                    }) { Text("保存") }
+                        onSave(botId.ifBlank { "default" }, appId.trim(), appSecret, bindStatus.startsWith("✓"))
+                    }) { Text("保存凭证") }
                 }
             }
         }

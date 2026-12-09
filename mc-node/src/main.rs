@@ -21,6 +21,7 @@ mod mods;
 mod net;
 mod panel;
 mod players;
+mod qqbot_bridge;
 mod ports;
 mod pumpkin;
 mod setup;
@@ -38,7 +39,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const VERSION: &str = "1.0.6";
+pub const VERSION: &str = "1.1.3";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
