@@ -459,7 +459,13 @@ fun ManageTab(
     if (dialog != null) {
         AlertDialog(
             onDismissRequest = { shortcutDialog.value = null },
-            title = { Text(dialog.label) },
+            title = {
+                DialogTitle(
+                    dialog.label,
+                    iconSize = 22.dp,
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(dialog.cmd, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)

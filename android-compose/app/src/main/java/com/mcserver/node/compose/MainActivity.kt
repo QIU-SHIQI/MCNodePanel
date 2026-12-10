@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -26,6 +27,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -123,11 +126,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // 前后台保活：先挂前台通知，再启动节点，降低被系统回收的概率。
         KeepAliveService.start(this)
+        // 1.1.5：全局网络守卫。断网不退出应用，恢复后驱动面板/机器人自动校准。
+        NetworkGuard.start(this)
         ThemeStore.load(this)
         ApiKeyStore.load(this)
         QqOfficialEngine.Store.load(this)
         // 1.0.7：浏览器面板通过节点桥接 API 操作 QQ 机器人，App 内轮询执行。
         QqBotBridge.start(this)
+        // 1.1.7：浏览器「设备控制」桥接（亮度 / 音量 / 网络快捷设置）。
+        DeviceBridge.start(this)
         if (QqOfficialEngine.Store.config.autoStart) {
             QqOfficialEngine.start(this)
         }
@@ -153,6 +160,8 @@ fun NodeApp() {
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
+    // 1.1.6：首次启动须阅读并同意《用户使用通知书与隐私政策》，否则不进入主界面。
+    val agreed = remember { mutableStateOf(AgreementStore.isAgreed(context)) }
     val tab = remember { mutableStateOf(0) }
     val selected = remember { mutableStateOf<ServerItem?>(null) }
     val themeMode = remember { mutableStateOf(0) } // 0 浅色 1 深色 2 跟随系统
@@ -248,7 +257,7 @@ fun NodeApp() {
                 val result = withContext(Dispatchers.IO) { NodeApi.post("/api/instances", body) }
                 createOpen.value = false
                 refreshAll()
-                if (engine != "horizon") {
+                if (engine != "horizon" && engine != "bds") {
                     val created = result.optJSONObject("instance")
                     val id = created?.optString("id").orEmpty()
                     if (id.isNotBlank()) {
@@ -260,7 +269,7 @@ fun NodeApp() {
                         toast("服务器已创建，正在自动搭建")
                     }
                 } else {
-                    toast("服务器已创建")
+                    toast(if (engine == "bds") "服务器已创建；官方 BDS 需自行上传服务端文件" else "服务器已创建")
                 }
             } catch (e: Exception) {
                 toast("创建失败：${e.message}")
@@ -274,7 +283,7 @@ fun NodeApp() {
             val versions = withContext(Dispatchers.IO) { NodeApi.get("/api/setup/versions") }
             gameVersions.addAll(versionList(versions.optJSONArray("game")))
         } catch (_: Exception) {
-            gameVersions.addAll(listOf("1.21.1", "1.21", "1.20.1", "1.19.2"))
+            gameVersions.addAll(listOf("26.4", "26.3", "1.21.1", "1.21", "1.20.1", "1.19.2"))
         }
     }
 
@@ -311,7 +320,28 @@ fun NodeApp() {
                 }
             }
         }
-        onDispose { stop() }
+        // 1.1.5：网络恢复时“自动校准”——重新探测 IP 并刷新全部面板数据。
+        // 节点跑在本机，断网期间 127.0.0.1 一直可用，面板不会退出、功能照常；
+        // 这里只在真正恢复联网后重连刷新，避免断网瞬间疯狂重试。
+        val netListener: (Boolean) -> Unit = { isOnline ->
+            if (isOnline) {
+                val ip = LanAddress.detect(context)
+                lanIp.value = ip
+                if (autoAddress.value) {
+                    val url = LanAddress.url(ip)
+                    if (NodeApi.base != url) {
+                        NodeApi.use(url)
+                        baseUrl.value = NodeApi.base
+                    }
+                }
+                if (bootDone.value) refreshAll()
+            }
+        }
+        NetworkGuard.addListener(netListener)
+        onDispose {
+            stop()
+            NetworkGuard.removeListener(netListener)
+        }
     }
 
     fun applyAutoAddress() {
@@ -367,6 +397,11 @@ fun NodeApp() {
                     alpha = ThemeStore.imageAlpha
                 )
             }
+        // 1.1.6：未同意用户协议时只显示协议页，不加载面板。
+        if (!agreed.value) {
+            AgreementScreen(onAgreed = { agreed.value = true })
+            return@MaterialTheme
+        }
         val current = selected.value
         if (current != null) {
             ServerDetailScreen(
@@ -398,87 +433,32 @@ fun NodeApp() {
             return@MaterialTheme
         }
 
-        Scaffold(
-            containerColor = Color.Transparent,
-            topBar = {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    when (tab.value) {
-                                        0 -> "MC Node 面板"
-                                        1 -> "服务器列表"
-                                        2 -> "内网穿透"
-                                        3 -> "模组下载"
-                                        4 -> "QQ 机器人"
-                                        else -> "设置"
-                                    }
-                                )
-                                if (versionName.isNotBlank()) {
-                                    Text(
-                                        "v$versionName",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(start = 6.dp)
-                                    )
-                                }
-                            }
-                            Text(baseUrl.value, style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    },
-                    actions = {
-                        IconButton(onClick = {
-                            clipboard.setText(AnnotatedString(baseUrl.value))
-                            toast("已复制局域网地址 ${baseUrl.value}")
-                        }) { Icon(Icons.Filled.ContentCopy, contentDescription = "复制局域网地址") }
-                        IconButton(onClick = { refreshAll() }) {
-                            Icon(Icons.Filled.Refresh, contentDescription = "刷新数据")
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        titleContentColor = MaterialTheme.colorScheme.onSurface
-                    )
-                )
-            },
-            bottomBar = {
-                val items = listOf(
-                    Triple("首页", Icons.Filled.Home, 0),
-                    Triple("服务器", Icons.Filled.PlayArrow, 1),
-                    Triple("穿透", Icons.Filled.VpnKey, 2),
-                    Triple("模组", Icons.Filled.Download, 3),
-                    Triple("QQ", Icons.Filled.Android, 4),
-                    Triple("设置", Icons.Filled.Settings, 5)
-                )
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                    items.forEach { (label, icon, index) ->
-                        NavigationBarItem(
-                            selected = tab.value == index,
-                            onClick = { tab.value = index },
-                            icon = { Icon(icon, contentDescription = label) },
-                            label = { Text(label) },
-                            alwaysShowLabel = true
-                        )
-                    }
-                }
-            }
-        ) { padding ->
+        // 1.1.6：参考 Pojav v2.1「标签在左、内容在右」——横屏/平板用 NavigationRail，
+        // 竖屏手机保持底部 NavigationBar。用 LocalConfiguration 宽度判断，避免新增依赖。
+        val navItems = listOf(
+            Triple("首页", Icons.Filled.Home, 0),
+            Triple("服务器", Icons.Filled.PlayArrow, 1),
+            Triple("穿透", Icons.Filled.VpnKey, 2),
+            Triple("模组", Icons.Filled.Download, 3),
+            Triple("QQ", Icons.Filled.Android, 4),
+            Triple("设置", Icons.Filled.Settings, 5)
+        )
+        val wideScreen = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+
+        @Composable
+        fun ScreenContent() {
             androidx.compose.foundation.layout.Box(
-                Modifier.fillMaxSize().padding(padding),
-                contentAlignment = androidx.compose.ui.Alignment.TopCenter
+                Modifier.fillMaxSize().widthIn(max = 960.dp)
             ) {
-              androidx.compose.foundation.layout.Box(
-                  Modifier.fillMaxSize().widthIn(max = 960.dp)
-              ) {
                 when (tab.value) {
-                    0 -> HomeScreen(
+                    0 -> LauncherHomeScreen(
                         servers = servers, total = total.value, running = runningCount.value,
                         metrics = metrics.value, loading = loading.value, error = error.value,
                         baseUrl = baseUrl.value, bootLog = bootLog.value, bootDone = bootDone.value,
+                        versionName = versionName,
                         reload = ::refreshAll, onCreate = { createOpen.value = true },
-                        onOpen = { selected.value = it }, toast = ::toast
+                        onOpen = { selected.value = it },
+                        toast = ::toast
                     )
                     1 -> ServerListScreen(
                         servers = servers, loading = loading.value, error = error.value,
@@ -505,7 +485,138 @@ fun NodeApp() {
                         toast = ::toast
                     )
                 }
-              }
+            }
+        }
+
+        if (wideScreen) {
+            Row(Modifier.fillMaxSize()) {
+                NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    header = {
+                        AppLogo(size = 32.dp, modifier = Modifier.padding(vertical = 10.dp))
+                    }
+                ) {
+                    navItems.forEach { (label, icon, index) ->
+                        NavigationRailItem(
+                            selected = tab.value == index,
+                            onClick = { tab.value = index },
+                            icon = { Icon(icon, contentDescription = label) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                Scaffold(
+                    containerColor = Color.Transparent,
+                    topBar = {
+                        TopAppBar(
+                            title = {
+                                Column {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        AppLogo(size = 28.dp)
+                                        Text(
+                                            when (tab.value) {
+                                                0 -> "MC Node 面板"
+                                                1 -> "服务器列表"
+                                                2 -> "内网穿透"
+                                                3 -> "模组下载"
+                                                4 -> "QQ 机器人"
+                                                else -> "设置"
+                                            },
+                                            modifier = Modifier.padding(start = 8.dp)
+                                        )
+                                    }
+                                    Text(baseUrl.value, style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            },
+                            actions = {
+                                IconButton(onClick = {
+                                    clipboard.setText(AnnotatedString(baseUrl.value))
+                                    toast("已复制局域网地址 ${baseUrl.value}")
+                                }) { Icon(Icons.Filled.ContentCopy, contentDescription = "复制局域网地址") }
+                                IconButton(onClick = { refreshAll() }) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = "刷新数据")
+                                }
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                titleContentColor = MaterialTheme.colorScheme.onSurface
+                            )
+                        )
+                    }
+                ) { padding ->
+                    androidx.compose.foundation.layout.Box(
+                        Modifier.fillMaxSize().padding(padding),
+                        contentAlignment = androidx.compose.ui.Alignment.TopCenter
+                    ) { ScreenContent() }
+                }
+            }
+        } else {
+            Scaffold(
+                containerColor = Color.Transparent,
+                topBar = {
+                    TopAppBar(
+                        title = {
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    AppLogo(size = 28.dp)
+                                    Text(
+                                        when (tab.value) {
+                                            0 -> "MC Node 面板"
+                                            1 -> "服务器列表"
+                                            2 -> "内网穿透"
+                                            3 -> "模组下载"
+                                            4 -> "QQ 机器人"
+                                            else -> "设置"
+                                        },
+                                        modifier = Modifier.padding(start = 8.dp)
+                                    )
+                                    if (versionName.isNotBlank()) {
+                                        Text(
+                                            "v$versionName",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(start = 6.dp)
+                                        )
+                                    }
+                                }
+                                Text(baseUrl.value, style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        },
+                        actions = {
+                            IconButton(onClick = {
+                                clipboard.setText(AnnotatedString(baseUrl.value))
+                                toast("已复制局域网地址 ${baseUrl.value}")
+                            }) { Icon(Icons.Filled.ContentCopy, contentDescription = "复制局域网地址") }
+                            IconButton(onClick = { refreshAll() }) {
+                                Icon(Icons.Filled.Refresh, contentDescription = "刷新数据")
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            titleContentColor = MaterialTheme.colorScheme.onSurface
+                        )
+                    )
+                },
+                bottomBar = {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                        navItems.forEach { (label, icon, index) ->
+                            NavigationBarItem(
+                                selected = tab.value == index,
+                                onClick = { tab.value = index },
+                                icon = { Icon(icon, contentDescription = label) },
+                                label = { Text(label) },
+                                alwaysShowLabel = true
+                            )
+                        }
+                    }
+                }
+            ) { padding ->
+                androidx.compose.foundation.layout.Box(
+                    Modifier.fillMaxSize().padding(padding),
+                    contentAlignment = androidx.compose.ui.Alignment.TopCenter
+                ) { ScreenContent() }
             }
         }
 

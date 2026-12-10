@@ -28,8 +28,8 @@ android {
         applicationId = "com.mcserver.node.compose"
         minSdk = 26
         targetSdk = 35
-        versionCode = 41
-        versionName = "1.1.3"
+        versionCode = 48
+        versionName = "1.2.0"
     }
 
     buildTypes {

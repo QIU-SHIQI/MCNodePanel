@@ -2,9 +2,12 @@ package com.mcserver.node.compose
 
 import android.content.Context
 import android.os.PowerManager
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -39,8 +42,35 @@ object QqOfficialEngine {
     // 官方 API 域名（botpy Route.DOMAIN）。SDK DEMO 里另有 api.bot.qq.com，两者均可，
     // 这里用 botpy 当前实际使用的域名，最稳。
     private const val API_BASE = "https://api.sgroup.qq.com"
-    /** 1.0.8：默认提示词围绕 MC Node 面板操作。 */
-    const val DEFAULT_PROMPT = "你是 MC Node 面板助手，熟悉服务器实例启停/重启、在线人数、备份、控制台指令与玩家管理。用简洁中文回答。查状态用 /status，查服务器用 /servers，只读接口用 /api <路径>；管理指令 /help 查看。不要编造数据，也不要让用户把 API Key 发在聊天里。"
+    /** 1.1.7：默认提示词固定为面板与手机功能同步的简短说明。 */
+    const val DEFAULT_PROMPT = "你是MC Node 面板助手。手机功能与面板功能同步"
+
+    /**
+     * 1.1.4：把自然语言翻译成 Minecraft 控制台指令的专用提示词。
+     * 让模型只输出一行 JSON，字段 command / target / note / warn；
+     * command 必须严格贴合目标实例的游戏版本与引擎（Java 各版本差异、基岩 Nukkit 差异）。
+     */
+    private const val COMMAND_DRAFT_PROMPT = """你是 Minecraft 服务器控制台指令生成器。用户用自然语言描述想做的事，你把它翻译成可在服务器控制台直接执行的一条指令。
+
+严格输出规则：
+- 只输出一个 JSON 对象，不要任何解释文字、不要 markdown 代码块。
+- 字段：{"command":"<指令>", "target":"<实例名或空字符串>", "note":"<一句话说明这条指令的作用>", "warn":"<风险提示或空字符串>"}
+- command 是不带开头斜杠的控制台指令（例如 "gamemode creative Steve"）；只给一条；用户意图模糊或无法对应到一条控制台指令时 command 填空字符串。
+- target 填用户提到的实例名；没提就填空字符串。
+- 涉及破坏性操作（封禁、清空、删除、op、改变他人模式）时 warn 填简短风险提示，否则空字符串。
+
+版本与引擎适配（最重要，必须严格遵守）：
+我会给你服务器清单及其游戏版本与引擎。你生成的 command 必须严格贴合所选服务器的版本语法：
+1. Java 版 1.13 之前（如 1.12.2）：物品用数字 ID，gamemode 用数字（0生存/1创造/2冒险/3旁观），enchant、give 等是旧语法。
+2. Java 版 1.13–1.20.4：扁平化命令，命名空间 ID（minecraft:diamond），gamemode 可用英文单词，give @p minecraft:diamond 64。
+3. Java 版 1.20.5+ 与 26.x（新年份版本制）：give 支持组件式 NBT，如 give @p minecraft:diamond 64；部分旧 NBT 写法已废弃，优先用组件语法。
+4. 基岩版（Nukkit / PowerNukkit / BDS）：语法与 Java 不同——give <玩家> <物品ID> [数量]，gamemode <模式> <玩家>，无 @p/@a 选择器（Nukkit 部分支持但不可靠），不支持 Java 版 NBT 组件与 execute 链。指令不带斜杠。
+5. 若清单里没有匹配实例或版本不明确，command 填空字符串，note 说明需要用户指定服务器。
+6. 绝不生成 stop / restart 等会终止服务器的指令（那属于面板启停，不是控制台指令）；用户要求停服时 command 留空并提示用面板操作。
+7. 不确定的维度/坐标/玩家名，保留用户原话，不要编造。
+
+服务器清单：
+"""
 
     private const val TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
     private const val WS_PATH = "/gateway/bot"
@@ -71,6 +101,39 @@ object QqOfficialEngine {
     /** 1.1.3：最近一次收到 op=11 Heartbeat ACK 的时间，用于检测“假在线”连接。 */
     private val lastAckAt = AtomicLong(0L)
     private var wakeLock: PowerManager.WakeLock? = null
+
+    /** 1.1.5：断网等待信号。断网时 runLoop 挂起在这里，网络恢复由 NetworkGuard 唤醒，实现“自动校准”。 */
+    @Volatile
+    private var networkWaiter: CompletableDeferred<Unit>? = null
+
+    /**
+     * 1.1.5：任何子协程的未捕获异常都被这里兜住，绝不让它冒泡到线程默认处理器杀掉进程。
+     * 断网时 OkHttp 回调线程上的 IOException 曾导致整个应用退出，这是最后一道保险。
+     */
+    private val coroutineErrorHandler = CoroutineExceptionHandler { _, throwable ->
+        log("后台异常已拦截（应用继续运行）：${throwable.message}")
+        publish("异常", throwable.message ?: "后台异常")
+    }
+
+    /** 1.1.5：网络变化回调。断网只改变状态并主动断开旧连接；恢复时立即唤醒 runLoop 重连。 */
+    private val networkListener: (Boolean) -> Unit = { isOnline ->
+        if (isOnline) {
+            if (running.get()) {
+                log("网络已恢复，正在自动校准并重连")
+                invalidateToken()
+                networkWaiter?.let { if (!it.isCompleted) runCatching { it.complete(Unit) } }
+            }
+        } else {
+            if (running.get()) {
+                publish("等待网络", "网络已断开，本地面板与服务器继续可用；恢复后自动重连")
+                log("网络已断开：暂停网关连接，本地功能不受影响")
+                heartbeatJob?.cancel(); heartbeatJob = null
+                runCatching { socket?.close(1000, "network-offline") }
+                // 唤醒“连接等待”，让 runLoop 进入断网等待分支而不是继续失败重试。
+                networkWaiter?.let { if (!it.isCompleted) runCatching { it.complete(Unit) } }
+            }
+        }
+    }
 
     /** 供界面读取的状态。 */
     @Volatile
@@ -170,8 +233,11 @@ object QqOfficialEngine {
                 apiKey = p.getString("api_key", "") ?: "",
                 model = p.getString("model", "deepseek-chat") ?: "deepseek-chat",
                 systemPrompt = p.getString("prompt", DEFAULT_PROMPT).let { stored ->
-                    // 1.0.8：旧默认提示词自动迁移到 MC Node 面板助手，自定义提示词不动。
-                    if (stored.isNullOrBlank() || stored == "你是一个友好的 QQ 群助手，用简洁中文回答问题。") DEFAULT_PROMPT else stored
+                    // 1.1.7：旧默认提示词自动迁移到新版简短提示词，自定义提示词不动。
+                    if (stored.isNullOrBlank() ||
+                        stored == "你是一个友好的 QQ 群助手，用简洁中文回答问题。" ||
+                        stored == "你是 MC Node 面板助手，熟悉服务器实例启停/重启、在线人数、备份、控制台指令与玩家管理。用简洁中文回答。查状态用 /status，查服务器用 /servers，只读接口用 /api <路径>；管理指令 /help 查看。不要编造数据，也不要让用户把 API Key 发在聊天里。"
+                    ) DEFAULT_PROMPT else stored
                 },
                 memoryRounds = p.getInt("rounds", 6),
                 groupAtOnly = p.getBoolean("group_at_only", true),
@@ -249,7 +315,10 @@ object QqOfficialEngine {
         received = 0; replied = 0; errors = 0
         publish("连接中", "正在获取 access_token")
         acquireWakeLock(context)
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        // 1.1.5：接入全局网络守卫，断网/恢复都由它驱动自动重连。
+        NetworkGuard.start(context)
+        NetworkGuard.addListener(networkListener)
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + coroutineErrorHandler)
         scope?.launch { runLoop() }
     }
 
@@ -259,6 +328,9 @@ object QqOfficialEngine {
         running.set(false)
         heartbeatJob?.cancel(); heartbeatJob = null
         socket?.close(1000, "用户停止"); socket = null
+        networkWaiter?.let { if (!it.isCompleted) runCatching { it.complete(Unit) } }
+        networkWaiter = null
+        NetworkGuard.removeListener(networkListener)
         scope?.cancel(); scope = null
         releaseWakeLock()
         publish("已停止", "用户停止")
@@ -285,17 +357,43 @@ object QqOfficialEngine {
     private suspend fun runLoop() {
         var attempt = 0
         while (running.get() && !stoppedByUser.get()) {
+            // 1.1.5：断网时不空转、不报错、不加退避次数。挂起等待恢复信号，
+            // 由 NetworkGuard 在网络回来时立即唤醒 → 零延迟自动校准重连。
+            if (!NetworkGuard.online) {
+                publish("等待网络", "网络已断开，本地面板与服务器继续可用；恢复后自动重连")
+                val waiter = CompletableDeferred<Unit>()
+                networkWaiter = waiter
+                // 竞态保护：判断断网后、设置 waiter 前网络恰好恢复，直接跳过等待。
+                if (NetworkGuard.online) {
+                    networkWaiter = null
+                    attempt = 0
+                    continue
+                }
+                // 等待网络恢复信号；双重保险：即使回调丢失，也每 10 秒自查一次状态。
+                withTimeoutOrNull(10_000) { waiter.await() }
+                networkWaiter = null
+                attempt = 0 // 恢复后从头快速连接，不继承断网前的退避
+                continue
+            }
             try {
                 publish("连接中", "第 ${attempt + 1} 次连接")
                 val token = fetchToken()
                 val gateway = fetchGateway(token)
                 connectWebSocket(gateway)
+                attempt = 0 // 连接成功后重置退避
             } catch (e: Exception) {
-                errors++
-                log("连接异常：${e.message}")
-                publish("异常", e.message ?: "未知错误")
+                // 断网瞬间的 IO 异常不算机器人故障，交由上面的等待分支处理。
+                if (NetworkGuard.online) {
+                    errors++
+                    log("连接异常：${e.message}")
+                    publish("异常", e.message ?: "未知错误")
+                } else {
+                    log("网络不可用，等待恢复：${e.message}")
+                }
             }
             if (!running.get() || stoppedByUser.get()) break
+            // 断网导致的断开不需要退避等待，直接回到顶部挂起等网络恢复。
+            if (!NetworkGuard.online) continue
             attempt++
             val wait = (3000L * attempt.coerceAtMost(10)).coerceAtMost(30000L)
             publish("重连中", "${wait / 1000} 秒后重试")
@@ -355,11 +453,20 @@ object QqOfficialEngine {
     private suspend fun connectWebSocket(url: String) = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(url).build()
         val await = kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { cont ->
+            // 1.1.5：resume 只能调用一次。此前 onOpen 调 resume(true)，断网时 onFailure
+            // 又调 resume(false)，cont.isCancelled 仍为 false → 抛 “Already resumed”，
+            // 该异常发生在 OkHttp 回调线程，直接杀掉整个进程——这就是“网络断开退出应用”的首因。
+            val resumed = AtomicBoolean(false)
+            fun finish(value: Boolean) {
+                if (resumed.compareAndSet(false, true) && !cont.isCancelled) {
+                    runCatching { cont.resume(value) {} }
+                }
+            }
             val listener = object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     socket = webSocket
                     log("WebSocket 已连接")
-                    if (!cont.isCancelled) cont.resume(true) {}
+                    finish(true)
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     // 1.1.0：必须调用引擎的分发函数。若直接写 onMessage(...)，
@@ -373,17 +480,19 @@ object QqOfficialEngine {
                     // 服务端主动断开后机器人就再也不会重连——这是“时不时掉线且不再恢复”的根因之一。
                     heartbeatJob?.cancel(); heartbeatJob = null
                     if (socket === webSocket) socket = null
+                    finish(false)
                 }
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     log("WebSocket 已关闭：$code ${reason.take(40)}")
                     heartbeatJob?.cancel(); heartbeatJob = null
                     if (socket === webSocket) socket = null
+                    finish(false)
                 }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     log("WebSocket 失败：${t.message}")
                     heartbeatJob?.cancel(); heartbeatJob = null
                     if (socket === webSocket) socket = null
-                    if (!cont.isCancelled) cont.resume(false) {}
+                    finish(false)
                 }
             }
             val ws = client.newWebSocket(request, listener)
@@ -549,6 +658,42 @@ object QqOfficialEngine {
 
     private val histories = java.util.concurrent.ConcurrentHashMap<String, MutableList<Pair<String, String>>>()
 
+    /**
+     * 1.1.4：待确认的「指令草稿」。用户 @机器人说自然语言 → 模型生成指令 →
+     * 先推送给用户确认 → 用户回复「确认/执行」才真正下发控制台。
+     * 按 user OpenID 隔离，5 分钟超时；只有发起者本人能确认，避免被他人接续。
+     */
+    private data class CommandDraft(
+        val instanceId: String,
+        val instanceName: String,
+        val command: String,
+        val note: String,
+        val warn: String,
+        val admin: Boolean,
+        val time: Long
+    )
+    private val commandDrafts = java.util.concurrent.ConcurrentHashMap<String, CommandDraft>()
+
+    /** 1.1.4：多实例时「先选服务器再确认指令」的中间态。 */
+    private data class DraftChoice(
+        val command: String,
+        val note: String,
+        val warn: String,
+        val admin: Boolean,
+        val choices: List<Pair<String, String>>, // id -> name
+        val time: Long
+    )
+    private val draftChoices = java.util.concurrent.ConcurrentHashMap<String, DraftChoice>()
+    private const val DRAFT_TTL_MS = 5 * 60 * 1000L
+
+    /** 1.1.4：会话 ID（OpenID）是否在允许「生成/执行控制台指令」的白名单里。
+     *  独立于「访问控制白名单」：这里专门约束危险的管理操作。管理员自动放行。 */
+    private fun canOperate(cfg: Config, user: String, admin: Boolean): Boolean {
+        if (admin) return true
+        if (user.isBlank() || cfg.whitelistIds.isBlank()) return false
+        return parseIds(cfg.whitelistIds).contains(user.trim())
+    }
+
     /** 1.1.2：私聊管理员白名单；群聊里群主/管理员自动放行。 */
     private fun isAdminOpenId(cfg: Config, openId: String): Boolean {
         if (openId.isBlank() || cfg.adminOpenIds.isBlank()) return false
@@ -598,12 +743,20 @@ object QqOfficialEngine {
                 histories.remove(user)
                 return@withContext "已清除本会话记忆。"
             }
+            // 1.1.4：草稿流程优先——"确认执行/取消"与"选服务器序号"必须在转成新指令前消费。
+            consumeDraft(user, text)?.let { return@withContext it }
+            consumeDraftChoice(user, text)?.let { return@withContext it }
             // 1.1.2：多实例「选服务器」会话——用户回复序号/名称即执行。
             QqPanelTools.consumeSelection(user, text)?.let { return@withContext it }
             // 1.1.1：本机面板管理与玩家管理指令。App 直连本机节点，
             // 模型不接触 API Key，变更类指令按管理员身份放行。
             val managed = QqPanelTools.command(text, admin, user)
             if (managed != null) return@withContext managed
+            // 1.1.4：自然语言 → 指令草稿（仅管理员/白名单）。
+            // 预筛：仅在显式 /do 或出现明确"操作意图"时才调模型，避免每条闲聊都多调用一次。
+            if (!text.startsWith("/") && canOperate(cfg, user, admin) && looksLikeCommandIntent(text)) {
+                tryCommandDraft(cfg, user, text, admin)?.let { return@withContext it }
+            }
             // 1.0.7：只读面板工具。
             if (text == "/status") return@withContext QqPanelTools.status()
             if (text == "/servers") return@withContext QqPanelTools.servers()
@@ -646,6 +799,165 @@ object QqOfficialEngine {
             log("AI 调用失败：${e.message}")
             null
         }
+    }
+
+    /** 1.1.4：用指定 system prompt 直调模型，返回纯文本。供指令草稿生成复用协议层。 */
+    private suspend fun rawLlm(
+        cfg: Config, system: String, history: List<Pair<String, String>>, text: String
+    ): String? = withContext(Dispatchers.IO) {
+        try {
+            val c = cfg.copy(systemPrompt = system)
+            val preset = PROVIDERS.firstOrNull { it.name == c.provider }
+            val protocol = preset?.protocol ?: detectProtocol(c.apiBase)
+            val requestData = when (protocol) {
+                "gemini" -> buildGemini(c, history.toMutableList(), text)
+                "claude" -> buildClaude(c, history.toMutableList(), text)
+                else -> buildOpenAi(c, history.toMutableList(), text)
+            }
+            val payload = requestData.first.toString().toRequestBody(mediaJson)
+            val builder = Request.Builder().url(requestData.second).header("Content-Type", "application/json")
+            requestData.third.forEach { (k, v) -> builder.header(k, v) }
+            http.newCall(builder.post(payload).build()).execute().use { response: Response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    log("指令草稿 AI HTTP ${response.code}: ${body.take(160)}")
+                    return@withContext null
+                }
+                when (protocol) {
+                    "gemini" -> parseGemini(body)
+                    "claude" -> parseClaude(body)
+                    else -> parseOpenAi(body)
+                }.takeIf { it.isNotBlank() }
+            }
+        } catch (e: Exception) {
+            log("指令草稿生成失败：${e.message}")
+            null
+        }
+    }
+
+    /**
+     * 1.1.4：自然语言 → 指令草稿。返回 null 表示"这不是一条指令请求"，交回普通聊天。
+     * 只有管理员/白名单用户能走到这里（权限在 askLlm 里判断）。
+     */
+    private suspend fun tryCommandDraft(
+        cfg: Config, user: String, text: String, admin: Boolean
+    ): String? {
+        val t = text.trim()
+        if (t.isBlank()) return null
+        val explicit = t.startsWith("/do ", true) || t.equals("/do", true) ||
+            t.startsWith("/指令 ", true) || t.equals("/指令", true)
+        val desc = when {
+            explicit -> t.substringAfter(' ').trim()
+            else -> t
+        }
+        if (desc.isBlank()) return "请描述你想让服务器执行的操作，例如：把 Steve 设置成创造模式。"
+
+        val system = COMMAND_DRAFT_PROMPT + "\n" + QqPanelTools.allInstanceInfo()
+        val answer = rawLlm(cfg, system, emptyList(), desc) ?: return null
+        val obj = runCatching { JSONObject(answer) }.getOrNull() ?: runCatching {
+            // 容错：模型偶尔用 ```json 包裹或前后带文字，截取第一个 {…}。
+            val s = answer.indexOf('{'); val e = answer.lastIndexOf('}')
+            if (s >= 0 && e > s) JSONObject(answer.substring(s, e + 1)) else null
+        }.getOrNull() ?: return null
+
+        val command = cleanLine(obj.optString("command", ""))
+        if (command.isBlank()) {
+            // 模型判断这不是控制台指令请求 → 交回普通聊天（不浪费这条回复）。
+            return null
+        }
+        val targetName = cleanLine(obj.optString("target", ""))
+        val note = cleanLine(obj.optString("note", "")).ifBlank { "在选定服务器控制台执行：$command" }
+        val warn = cleanLine(obj.optString("warn", ""))
+
+        // 定位实例：模型给的实例名 → 匹配；否则单实例自动选中。
+        var target = if (targetName.isNotBlank()) QqPanelTools.resolveInstance(targetName) else null
+        if (target == null) {
+            val choices = QqPanelTools.instanceChoices()
+            if (choices.isEmpty()) return "当前没有可用的服务器实例，无法生成指令。"
+            if (choices.size == 1) {
+                target = QqPanelTools.resolveInstance(choices[0].second)
+            } else {
+                // 多实例且模型没指明：暂存已生成的指令，先让用户回复序号选服务器。
+                draftChoices[user] = DraftChoice(command, note, warn, admin, choices, System.currentTimeMillis())
+                return buildString {
+                    append("已理解你的需求：$note\n")
+                    append("检测到 ${choices.size} 个服务器，指令要下发到哪一个？回复序号（5 分钟内有效）：\n")
+                    choices.forEachIndexed { i, (_, name) -> append("${i + 1}. $name\n") }
+                    append("指令：$command\n回复「取消」放弃。")
+                }
+            }
+        }
+        if (target == null) return "无法定位目标服务器，请在指令里写明服务器名称。"
+
+        val id = target.optString("id")
+        val name = target.optString("name", id)
+        commandDrafts[user] = CommandDraft(id, name, command, note, warn, admin, System.currentTimeMillis())
+        return buildDraftMessage(name, command, note, warn)
+    }
+
+    private fun buildDraftMessage(name: String, command: String, note: String, warn: String): String =
+        buildString {
+            append("已理解你的需求，生成指令草稿：\n")
+            append("目标服务器：$name\n")
+            append("指令：$command\n")
+            if (note.isNotBlank()) append("作用：$note\n")
+            if (warn.isNotBlank()) append("⚠ $warn\n")
+            append("\n确认无误请回复「确认执行」，我将下发到控制台；回复「取消」放弃。")
+        }
+
+    private fun cleanLine(raw: String) = raw.trim()
+        .replace(Regex("[\\r\\n]+"), " ")
+        .take(180)
+
+    /** 1.1.4：消费草稿确认。返回 null 表示这条消息不是确认/取消（或没有待确认草稿）。 */
+    private suspend fun consumeDraft(user: String, text: String): String? {
+        if (user.isBlank()) return null
+        val d = commandDrafts[user] ?: return null
+        if (System.currentTimeMillis() - d.time > DRAFT_TTL_MS) {
+            commandDrafts.remove(user)
+            return null
+        }
+        val t = text.trim()
+        if (t.equals("取消", true) || t.equals("放弃", true) || t.equals("不执行", true) ||
+            t.equals("cancel", true) || t.equals("no", true) || t.equals("n", true)) {
+            commandDrafts.remove(user)
+            return "已取消，指令没有下发。"
+        }
+        val confirm = t.equals("确认执行", true) || t.equals("执行", true) || t.equals("确认", true) ||
+            t.equals("发送", true) || t.equals("确定", true) || t.equals("yes", true) || t.equals("y", true)
+        if (!confirm) return null
+        commandDrafts.remove(user)
+        // 二次校验权限：草稿创建后配置可能被改，确认时再判一次。
+        val cfg = Store.config
+        if (!canOperate(cfg, user, d.admin)) return "权限已变更，指令未下发。请让管理员重新授权。"
+        val target = QqPanelTools.resolveInstance(d.instanceName) ?: return "找不到目标服务器「${d.instanceName}」，指令未下发。"
+        val result = QqPanelTools.sendConsole(target, d.command)
+        return "已下发：$result"
+    }
+
+    /** 1.1.4：消费"草稿选服务器"的序号回复；选中后转为待确认草稿。返回 null 表示不在该流程中。 */
+    private fun consumeDraftChoice(user: String, text: String): String? {
+        if (user.isBlank()) return null
+        val c = draftChoices[user] ?: return null
+        if (System.currentTimeMillis() - c.time > DRAFT_TTL_MS) {
+            draftChoices.remove(user)
+            return null
+        }
+        val t = text.trim()
+        if (t.equals("取消", true) || t.equals("cancel", true) || t == "0") {
+            draftChoices.remove(user)
+            return "已取消，指令没有下发。"
+        }
+        val idx = t.toIntOrNull()
+        val chosen = when {
+            idx != null && idx in 1..c.choices.size -> idx - 1
+            else -> c.choices.indexOfFirst { it.second.equals(t, true) || it.first.equals(t, true) }
+        }
+        if (chosen < 0) return null // 不是序号也不是实例名，交回正常流程
+        draftChoices.remove(user)
+        val (id, name) = c.choices[chosen]
+        commandDrafts[user] = CommandDraft(id, name, c.command, c.note, c.warn, c.admin, System.currentTimeMillis())
+        return buildDraftMessage(name, c.command, c.note, c.warn)
     }
 
     /**
@@ -692,6 +1004,7 @@ object QqOfficialEngine {
         append("查询：/help 帮助 · /status 面板状态 · /servers 服务器列表 · /online [实例] 在线人数 · /backups [实例] 备份列表 · /backupstatus [实例] 备份进度 · /logs [实例] 最近日志 · /api <路径> 只读查询\n")
         append("管理（管理员）：/start /stop /restart [实例] · /backup [实例] [备注] · /cmd [实例] <指令> · /save /tps 快捷指令\n")
         append("玩家（管理员）：/kick /ban /unban /op /deop <玩家> · /gamemode <玩家> <模式> · /tp <玩家> <目标> · /whitelist <add|remove|list|on|off> [玩家]\n")
+        append("自然语言下指令（管理员/白名单）：直接说「把 Steve 设为创造模式」或 /do <描述>，机器人会按服务器版本生成指令草稿 → 回复「确认执行」才下发 → 「取消」放弃。\n")
         append("其它：/sid 查看自己的会话 ID（用于配置管理员/黑白名单）· /clear 清除记忆。\n")
         append("多实例时直接发 /start 会让你回复序号选择；管理员可私聊发 /sid 把 ID 加到面板「访问控制」。")
     }
@@ -705,6 +1018,28 @@ object QqOfficialEngine {
         if (t.length > 24 || t.contains("?")) return false
         val keys = listOf("面板状态", "节点状态", "服务器状态", "在线人数", "多少玩家", "几个服务器", "面板版本")
         return keys.any { t.contains(it) }
+    }
+
+    /**
+     * 1.1.4：轻量预筛——判断自然语言是否像"让我对服务器下达一条指令"的请求。
+     * 命中操作动词（设置/给予/踢/封/传送/清理/生成/给予权限等）才交给模型翻译，
+     * 避免普通聊天/知识问答每次都多调一次模型。
+     */
+    private fun looksLikeCommandIntent(text: String): Boolean {
+        val t = text.trim()
+        if (t.startsWith("/do ", true) || t.equals("/do", true) ||
+            t.startsWith("/指令 ", true) || t.equals("/指令", true)) return true
+        if (t.length > 60) return false
+        val verbs = listOf(
+            "设为", "设置成", "设置", "给予", "给", "发给他", "发个", "踢出", "踢掉", "踢",
+            "封禁", "封", "解封", "允许", "加入白名单", "移出白名单", "传送", "传到", "传送到",
+            "清空", "清除", "重启", "启动", "停止", "关闭", "打开", "生成", "创建", "放置",
+            "杀死", "击杀", "治疗", "复活", "天气预报", "设为白天", "设为黑夜", "改时间",
+            "设为创造", "设为生存", "给权限", "取消权限", "设为管理员", "撤销", "赋予",
+            "执行指令", "执行命令", "控制台", "输入指令", "下指令", "让他", "帮我把", "把",
+            "tp ", "give ", "kick ", "ban ", "op ", "gamemode ", "kill ", "say ", "time set"
+        )
+        return verbs.any { t.contains(it, true) }
     }
 
     /** 未匹配预设时按地址猜测协议。 */
@@ -814,36 +1149,47 @@ object QqOfficialEngine {
     }
 
     private suspend fun sendGroup(groupOpenid: String, msgId: String, content: String): Boolean = withContext(Dispatchers.IO) {
-        val token = fetchToken()
-        val body = JSONObject().put("content", content).put("msg_id", msgId)
-            .toString().toRequestBody(mediaJson)
-        val request = Request.Builder()
-            .url("$API_BASE/v2/groups/$groupOpenid/messages")
-            .header("Authorization", "QQBot $token")
-            .header("X-Union-Appid", Store.config.appId)
-            .header("Content-Type", "application/json")
-            .post(body).build()
-        http.newCall(request).execute().use { response: Response ->
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) log("群回复失败 HTTP ${response.code}: ${text.take(160)}")
-            response.isSuccessful
+        // 1.1.5：断网时发消息必然 IO 异常。这里兜底返回 false，绝不让它冒泡杀进程。
+        try {
+            val token = fetchToken()
+            val body = JSONObject().put("content", content).put("msg_id", msgId)
+                .toString().toRequestBody(mediaJson)
+            val request = Request.Builder()
+                .url("$API_BASE/v2/groups/$groupOpenid/messages")
+                .header("Authorization", "QQBot $token")
+                .header("X-Union-Appid", Store.config.appId)
+                .header("Content-Type", "application/json")
+                .post(body).build()
+            http.newCall(request).execute().use { response: Response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) log("群回复失败 HTTP ${response.code}: ${text.take(160)}")
+                response.isSuccessful
+            }
+        } catch (e: Exception) {
+            log("群回复失败（网络）：${e.message}")
+            false
         }
     }
 
     private suspend fun sendPrivate(userOpenid: String, msgId: String, content: String): Boolean = withContext(Dispatchers.IO) {
-        val token = fetchToken()
-        val body = JSONObject().put("content", content).put("msg_id", msgId)
-            .toString().toRequestBody(mediaJson)
-        val request = Request.Builder()
-            .url("$API_BASE/v2/users/$userOpenid/messages")
-            .header("Authorization", "QQBot $token")
-            .header("X-Union-Appid", Store.config.appId)
-            .header("Content-Type", "application/json")
-            .post(body).build()
-        http.newCall(request).execute().use { response: Response ->
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) log("私聊回复失败 HTTP ${response.code}: ${text.take(160)}")
-            response.isSuccessful
+        try {
+            val token = fetchToken()
+            val body = JSONObject().put("content", content).put("msg_id", msgId)
+                .toString().toRequestBody(mediaJson)
+            val request = Request.Builder()
+                .url("$API_BASE/v2/users/$userOpenid/messages")
+                .header("Authorization", "QQBot $token")
+                .header("X-Union-Appid", Store.config.appId)
+                .header("Content-Type", "application/json")
+                .post(body).build()
+            http.newCall(request).execute().use { response: Response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) log("私聊回复失败 HTTP ${response.code}: ${text.take(160)}")
+                response.isSuccessful
+            }
+        }catch (e: Exception) {
+            log("私聊回复失败（网络）：${e.message}")
+            false
         }
     }
 }

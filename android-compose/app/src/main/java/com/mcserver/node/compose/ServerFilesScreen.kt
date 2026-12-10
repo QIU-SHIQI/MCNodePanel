@@ -233,7 +233,13 @@ fun FilesTab(item: ServerItem, toast: (String) -> Unit) {
     if (editing != null) {
         AlertDialog(
             onDismissRequest = { editorPath.value = null },
-            title = { Text(editing) },
+            title = {
+                DialogTitle(
+                    editing,
+                    iconSize = 22.dp,
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
             text = {
                 OutlinedTextField(editorText.value, { editorText.value = it },
                     label = { Text("文件内容") }, modifier = Modifier.fillMaxWidth(),
@@ -274,7 +280,13 @@ fun FilesTab(item: ServerItem, toast: (String) -> Unit) {
     if (creating != null) {
         AlertDialog(
             onDismissRequest = { newItem.value = null },
-            title = { Text(if (creating) "新建文件夹" else "新建文件") },
+            title = {
+                DialogTitle(
+                    if (creating) "新建文件夹" else "新建文件",
+                    iconSize = 22.dp,
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
             text = {
                 OutlinedTextField(newName.value, { newName.value = it },
                     label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -303,7 +315,13 @@ fun FilesTab(item: ServerItem, toast: (String) -> Unit) {
     if (renaming != null) {
         AlertDialog(
             onDismissRequest = { renameTarget.value = null },
-            title = { Text("重命名") },
+            title = {
+                DialogTitle(
+                    "重命名",
+                    iconSize = 22.dp,
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
             text = {
                 OutlinedTextField(renameValue.value, { renameValue.value = it },
                     label = { Text("新名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -328,7 +346,13 @@ fun FilesTab(item: ServerItem, toast: (String) -> Unit) {
     if (showCompress.value) {
         AlertDialog(
             onDismissRequest = { showCompress.value = false },
-            title = { Text("压缩选中文件") },
+            title = {
+                DialogTitle(
+                    "压缩选中文件",
+                    iconSize = 22.dp,
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
             text = {
                 OutlinedTextField(archiveName.value, { archiveName.value = it },
                     label = { Text("压缩包名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -544,7 +568,13 @@ fun BackupsTab(item: ServerItem, toast: (String) -> Unit) {
     if (createOpen.value) {
         AlertDialog(
             onDismissRequest = { createOpen.value = false },
-            title = { Text("立即备份") },
+            title = {
+                DialogTitle(
+                    "立即备份",
+                    iconSize = 22.dp,
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(backupName.value, { backupName.value = it },

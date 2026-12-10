@@ -309,6 +309,9 @@
   <button type="button" class="mnav" data-mnav="qqbot" aria-label="QQ 机器人">
     <span class="mnav-icon">💬</span><span class="mnav-label">QQ</span>
   </button>
+  <button type="button" class="mnav" data-mnav="device" aria-label="设备控制">
+    <span class="mnav-icon">☀</span><span class="mnav-label">设备</span>
+  </button>
   <button type="button" class="mnav" data-mnav="settings" aria-label="设置">
     <span class="mnav-icon">⚙</span><span class="mnav-label">设置</span>
   </button>
@@ -330,7 +333,7 @@
       <section class="app-settings-card">
         <h4>樱花内网穿透 · 登录</h4>
         <p id="app-settings-tunnel" class="muted">读取登录状态…</p>
-        <input id="app-settings-token" type="password" placeholder="natfrp 访问密钥" autocomplete="off">
+        <label class="tk-field"><span class="tk-label">natfrp 访问密钥</span><input id="app-settings-token" type="password" placeholder="natfrp 控制台 → 用户信息 → 访问密钥" autocomplete="off"></label>
         <div class="app-settings-row">
           <button id="app-settings-login" class="primary" type="button">登录 / 保存</button>
           <button id="app-settings-tunnel-page" class="ghost" type="button">隧道管理</button>
@@ -391,7 +394,7 @@
       <section class="app-settings-card">
         <h4>API Key（AI 控制）</h4>
         <p id="app-settings-apikey-state" class="muted">读取中…</p>
-        <input id="app-settings-apikey" type="password" placeholder="输入自定义密钥，留空则自动生成" autocomplete="off">
+        <label class="tk-field"><span class="tk-label">自定义密钥</span><input id="app-settings-apikey" type="password" placeholder="输入自定义密钥，留空则自动生成" autocomplete="off"></label>
         <div class="app-settings-row">
           <button id="app-settings-apikey-generate" class="primary" type="button">生成</button>
           <button id="app-settings-apikey-copy" class="ghost" type="button">复制</button>
@@ -402,6 +405,45 @@
         <p class="muted">浏览器面板与本机 App 访问不需要密钥；密钥只用于外部 AI / 脚本调用。<br>AI 示例：<code>curl -H "X-API-Key: 密钥" http://局域网IP:8081/api/status</code></p>
       </section>
       <p id="app-settings-version" class="muted"></p>
+    </div>
+  </div>
+</div>
+
+<!-- 1.1.7：浏览器「设备控制」窗口，命令经节点中转给手机 App 执行 -->
+<div id="device-page" class="drawer hidden">
+  <div class="drawer-head">
+    <div class="drawer-title">
+      <strong>设备控制</strong>
+      <span class="crumb">屏幕亮度 · 媒体音量 · 网络快捷设置</span>
+    </div>
+    <div class="drawer-actions">
+      <button id="device-close" class="ghost" type="button">关闭</button>
+    </div>
+  </div>
+  <div class="drawer-body">
+    <div class="app-settings-body">
+      <section class="app-settings-card">
+        <h4>手机状态</h4>
+        <p id="device-state" class="muted">读取中…</p>
+        <p id="device-message" class="muted"></p>
+      </section>
+      <section class="app-settings-card">
+        <h4>屏幕亮度</h4>
+        <label class="tk-field"><span class="tk-label">亮度 <em id="device-brightness-label">50%</em></span>
+          <input id="device-brightness" class="theme-range" type="range" min="1" max="100" value="50"></label>
+        <div class="app-settings-row">
+          <button id="device-brightness-auto" class="ghost" type="button">开启自动亮度</button>
+          <button id="device-brightness-apply" class="primary" type="button">应用亮度</button>
+        </div>
+        <button id="device-write-permission" class="ghost" type="button">授权修改系统设置</button>
+        <p class="muted">修改系统亮度需要 Android 的「修改系统设置」权限。</p>
+      </section>
+      <section class="app-settings-card">
+        <h4>媒体音量</h4>
+        <label class="tk-field"><span class="tk-label">音量 <em id="device-volume-label">50%</em></span>
+          <input id="device-volume" class="theme-range" type="range" min="0" max="100" value="50"></label>
+        <button id="device-volume-apply" class="primary" type="button">应用音量</button>
+      </section>
     </div>
   </div>
 </div>
@@ -1050,7 +1092,7 @@
           <span class="tk-inline"><input id="qqctl-cmd" type="text" placeholder="/status、/online、/backup、/cmd 服务器 list"><button id="qqctl-run" class="primary" type="button">执行</button></span>
         </label>
       </div>
-      <div class="tk-label qqbot-note">查询：/status /servers /online /backups（列表）/backupstatus（进度）/logs · 管理：/start /stop /restart /backup /cmd · 玩家：/kick /ban /op /gamemode /tp /whitelist</div>
+      <div class="tk-label qqbot-note">自然语言下指令（管理员/白名单）：直接说需求 → 机器人生成草稿 → 回复「确认执行」下发。查询：/status /servers /online /backups（列表）/backupstatus（进度）/logs · 管理：/start /stop /restart /backup /cmd · 玩家：/kick /ban /op /gamemode /tp /whitelist</div>
       <div class="tk-label qqbot-note">查询结果</div>
       <pre id="qqctl-result" class="qqbot-box">暂无结果</pre>
       <div class="tk-label qqbot-note">运行日志（最近 100 条）</div>
@@ -1084,7 +1126,7 @@
       <div class="qqbot-grid">
         <label class="tk-field qqbot-wide">黑名单 ID（逗号分隔，优先于白名单）<input id="qqctl-blacklist" type="text" placeholder="这些会话的消息一律不处理，管理员也不豁免"></label>
         <label class="tk-field"><span class="tk-label">白名单开关</span><span class="tk-inline"><input id="qqctl-wl-enable" type="checkbox"> 启用（只允许名单内会话）</span></label>
-        <label class="tk-field qqbot-wide">白名单 ID（逗号分隔，留空代表不启用）<input id="qqctl-whitelist" type="text" placeholder="如：秋十七, 大肥鱼:FriendMessage"></label>
+        <label class="tk-field qqbot-wide">白名单 ID（逗号分隔，留空代表不启用）<input id="qqctl-whitelist" type="text"></label>
         <label class="tk-field"><span class="tk-label">管理员豁免</span><span class="tk-inline"><input id="qqctl-admin-bypass-group" type="checkbox" checked> 群消息无视白名单</span></label>
         <label class="tk-field"><span class="tk-label">管理员豁免</span><span class="tk-inline"><input id="qqctl-admin-bypass-private" type="checkbox" checked> 私聊消息无视白名单</span></label>
       </div>
@@ -1108,7 +1150,7 @@
         <label class="tk-field">模型<input id="qqctl-model" type="text" placeholder="如 deepseek-chat"></label>
         <label class="tk-field">API 地址<input id="qqctl-apibase" type="text" placeholder="https://api.deepseek.com/v1"></label>
         <label class="tk-field">API Key<input id="qqctl-apikey" type="password" placeholder="留空表示不修改"></label>
-        <label class="tk-field qqbot-wide">系统提示词<textarea id="qqctl-prompt" rows="2"></textarea></label>
+        <label class="tk-field qqbot-wide">系统提示词<textarea id="qqctl-prompt" rows="2" placeholder="你是MC Node 面板助手。手机功能与面板功能同步"></textarea></label>
         <label class="tk-field">记忆轮数<input id="qqctl-rounds" type="number" min="0" max="20"></label>
       </div>
       <div class="qqbot-actions">

@@ -307,6 +307,59 @@ fn dispatch(shared: &Arc<Mutex<NodeState>>, request: &Request) -> Response {
             }
         }
 
+        // 1.1.7：设备控制桥接。浏览器下发白名单命令，App 回写手机状态。
+        ["api", "device", "command"] if request.method == "GET" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            Response::json(200, &crate::device_bridge::get_command(&state.root))
+        }
+        ["api", "device", "command"] if request.method == "POST" => {
+            let body = match json::parse(&request.body) {
+                Ok(value) => value,
+                Err(error) => return Response::error(400, &format!("请求格式错误: {error}")),
+            };
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            match crate::device_bridge::set_command(&state.root, &body) {
+                Ok(value) => Response::json(200, &value),
+                Err(error) => Response::error(400, &error),
+            }
+        }
+        ["api", "device", "command", "ack"] if request.method == "POST" => {
+            let body = json::parse(&request.body).unwrap_or(Json::Null);
+            let seq = body.get("seq").and_then(Json::as_f64).unwrap_or(0.0) as u64;
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            Response::json(200, &crate::device_bridge::ack_command(&state.root, seq))
+        }
+        ["api", "device", "status"] if request.method == "GET" => {
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            Response::json(200, &crate::device_bridge::get_status(&state.root))
+        }
+        ["api", "device", "status"] if request.method == "POST" => {
+            let body = match json::parse(&request.body) {
+                Ok(value) => value,
+                Err(_) => return Response::error(400, "请求格式错误"),
+            };
+            let state = match lock_state(shared) {
+                Ok(state) => state,
+                Err(response) => return response,
+            };
+            match crate::device_bridge::set_status(&state.root, &body) {
+                Ok(value) => Response::json(200, &value),
+                Err(error) => Response::error(500, &error),
+            }
+        }
+
         // 0.2.8：引擎清单与 JRE 运行时状态（Fabric 面板用）。
         ["api", "engines"] if request.method == "GET" => {
             let state = match lock_state(shared) {

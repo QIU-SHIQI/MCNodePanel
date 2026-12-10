@@ -1,6 +1,5 @@
 package com.mcserver.node.compose
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,10 +11,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -23,7 +21,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -81,20 +78,25 @@ fun CreateServerDialog(
     var storage by remember { mutableStateOf("default") }
     var customPath by remember { mutableStateOf("") }
     var externalDir by remember { mutableStateOf("") }
-    var versionOpen by remember { mutableStateOf(false) }
-    var versionSearch by remember { mutableStateOf("") }
     var storageHint by remember {
         mutableStateOf("实例文件将放在节点数据目录下的 <实例ID>/ 子目录（应用私有目录，最稳妥）。")
     }
     val context = LocalContext.current
     var allFilesGranted by remember { mutableStateOf(hasAllFilesAccess()) }
 
-    val isJava = engine != "horizon"
+    // BDS 只有 x86_64 二进制，arm64 手机无法原生运行；Horizon 用随包 Rust 产物。
+    // 其余引擎（含 Nukkit / PowerNukkit 基岩版）都是 Java 实现，需要随包 JRE。
+    val isJava = engine != "horizon" && engine != "bds"
 
     LaunchedEffect(gameVersions) {
         if (game.isBlank() || !gameVersions.contains(game)) {
             game = gameVersions.firstOrNull().orEmpty()
         }
+    }
+
+    // 与浏览器面板一致：Rust 引擎锁定 26.3。
+    LaunchedEffect(engine) {
+        if (engine == "horizon") game = "26.3"
     }
 
     LaunchedEffect(Unit) {
@@ -204,7 +206,11 @@ fun CreateServerDialog(
                     Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 12.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("新建实例", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    DialogTitle(
+                        "新建实例",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge
+                    )
                     TextButton(onClick = onDismiss) { Text("关闭") }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -215,36 +221,32 @@ fun CreateServerDialog(
                 ) {
                     // ---------- 基础信息 ----------
                     FormSection("基础信息") {
-                        OutlinedTextField(
+                        FormTextField(
                             name, { name = it },
-                            label = { Text("实例名称") }, singleLine = true,
+                            label = "实例名称", singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Text("引擎类型", style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(
-                                "fabric" to "Fabric",
-                                "paper" to "Paper",
-                                "purpur" to "Purpur",
-                                "vanilla" to "Vanilla",
-                                "horizon" to "Horizon"
-                            ).forEach { (key, label) ->
-                                FilterChip(
-                                    selected = engine == key,
-                                    onClick = { engine = key },
-                                    label = { Text(label) }
-                                )
-                            }
-                        }
+                        FieldSelect(
+                            label = "引擎类型",
+                            value = engineLabel(engine),
+                            options = listOf(
+                                "fabric" to "Java 版 · Fabric（可在线搭建）",
+                                "paper" to "Java 版 · Paper（可在线搭建）",
+                                "purpur" to "Java 版 · Purpur（可在线搭建）",
+                                "vanilla" to "Java 版 · Vanilla 原版（可在线搭建）",
+                                "nukkit" to "基岩版 · Nukkit（Java 实现，可在线搭建）",
+                                "powernukkit" to "基岩版 · PowerNukkit（Java 实现，可在线搭建）",
+                                "bds" to "基岩版 · 官方 BDS（仅下载文件，arm64 手机无法运行）",
+                                "horizon" to "Rust（Horizon 26.3）"
+                            ),
+                            onPick = { engine = it }
+                        )
                         Text(
-                            if (isJava) {
-                                "Java 版可选 Fabric / Paper / Purpur / Vanilla，创建后自动在线搭建并下载服务端；也可以自己把电脑上装好的整份服务端上传进来。"
-                            } else {
-                                "Rust(Horizon) 引擎使用随包 26.3 预编译产物与预置世界，创建后可直接启动。"
+                            when (engine) {
+                                "horizon" -> "Rust(Horizon) 引擎锁定 26.3，直接使用随包 Rust 资源，不需要 JRE。"
+                                "bds" -> "官方 BDS 只有 x86_64 二进制，arm64 手机无法原生运行，仅提供文件上传管理。"
+                                "nukkit", "powernukkit" -> "基岩版选中 Nukkit / PowerNukkit 后点「在线搭建」会自动下载官方 jar（Java 实现，兼容基岩客户端、手机可跑）。"
+                                else -> "Java 版只是运行环境：不联网、不安装，请把电脑上装好的服务端目录整个上传进实例后再启动。"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -253,44 +255,18 @@ fun CreateServerDialog(
 
                     // ---------- 版本与运行时 ----------
                     FormSection("版本与运行时") {
-                        OutlinedButton(
-                            onClick = { versionOpen = !versionOpen; versionSearch = "" },
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
-                        ) {
-                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
-                                Text("游戏版本", style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(
-                                    game.ifBlank { "读取版本列表…" },
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                            }
-                        }
-                        if (versionOpen) {
-                            OutlinedTextField(
-                                versionSearch, { versionSearch = it },
-                                label = { Text("搜索版本：1.21 / 26.3 / snapshot") },
-                                singleLine = true, modifier = Modifier.fillMaxWidth()
-                            )
-                            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp)) {
-                                val list = gameVersions.filter {
-                                    versionSearch.isBlank() || it.contains(versionSearch, true)
-                                }
-                                items(list) { value ->
-                                    TextButton(
-                                        onClick = { game = value; versionOpen = false },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            value,
-                                            modifier = Modifier.fillMaxWidth(),
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        FieldSelect(
+                            label = "游戏版本",
+                            value = game.ifBlank { "读取版本列表…" },
+                            options = if (engine == "horizon") {
+                                listOf("26.3" to "26.3（Rust 引擎锁定此版本）")
+                            } else {
+                                (if (gameVersions.isEmpty()) listOf("26.4", "26.3", "1.21.1", "1.20.1")
+                                 else gameVersions).map { it to it }
+                            },
+                            enabled = engine != "horizon",
+                            onPick = { game = it }
+                        )
                         FieldSelect(
                             label = "Java 版本",
                             value = javaLabel(java),
@@ -307,9 +283,9 @@ fun CreateServerDialog(
 
                     // ---------- 世界与玩法 ----------
                     FormSection("世界与玩法") {
-                        OutlinedTextField(
+                        FormTextField(
                             motd, { motd = it },
-                            label = { Text("MOTD（服务器列表显示的名称）") }, singleLine = true,
+                            label = "MOTD（服务器列表显示的名称）", singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         FieldSelect(
@@ -336,15 +312,15 @@ fun CreateServerDialog(
                             onPick = { difficulty = it }
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedTextField(
+                            FormTextField(
                                 maxPlayers, { maxPlayers = it.filter { c -> c.isDigit() } },
-                                label = { Text("人数上限") }, singleLine = true,
+                                label = "人数上限", singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f)
                             )
-                            OutlinedTextField(
+                            FormTextField(
                                 viewDistance, { viewDistance = it.filter { c -> c.isDigit() } },
-                                label = { Text("视距") }, singleLine = true,
+                                label = "视距", singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f)
                             )
@@ -355,10 +331,10 @@ fun CreateServerDialog(
                     FormSection("网络与选项") {
                         Row(verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
+                            FormTextField(
                                 port, { port = it.filter { c -> c.isDigit() } },
-                                label = { Text("游戏端口") }, singleLine = true,
-                                placeholder = { Text("留空 = 自动随机") },
+                                label = "游戏端口", singleLine = true,
+                                placeholder = "留空 = 自动随机",
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f)
                             )
@@ -398,10 +374,10 @@ fun CreateServerDialog(
                             onPick = { storage = it }
                         )
                         if (storage == "custom") {
-                            OutlinedTextField(
+                            FormTextField(
                                 customPath, { customPath = it },
-                                label = { Text("自定义父目录") },
-                                placeholder = { Text("例如 /storage/emulated/0/MyServers") },
+                                label = "自定义父目录",
+                                placeholder = "例如 /storage/emulated/0/MyServers",
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -462,6 +438,29 @@ private fun CheckRow(label: String, checked: Boolean, onChange: (Boolean) -> Uni
     }
 }
 
+/** 1.2.0：命名输入框与下拉选择框统一高度/圆角/描边。 */
+@Composable
+private fun FormTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    singleLine: Boolean = true,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        placeholder = placeholder?.let { { Text(it) } },
+        singleLine = singleLine,
+        keyboardOptions = keyboardOptions,
+        shape = RoundedCornerShape(18.dp),
+        modifier = modifier.heightIn(min = 58.dp)
+    )
+}
+
 @Composable
 private fun FieldSelect(
     label: String,
@@ -475,7 +474,8 @@ private fun FieldSelect(
         OutlinedButton(
             onClick = { if (enabled) open = true },
             enabled = enabled,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp),
+            shape = RoundedCornerShape(18.dp),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
@@ -494,6 +494,17 @@ private fun FieldSelect(
             }
         }
     }
+}
+
+private fun engineLabel(value: String): String = when (value) {
+    "paper" -> "Java 版 · Paper"
+    "purpur" -> "Java 版 · Purpur"
+    "vanilla" -> "Java 版 · Vanilla 原版"
+    "nukkit" -> "基岩版 · Nukkit"
+    "powernukkit" -> "基岩版 · PowerNukkit"
+    "bds" -> "基岩版 · 官方 BDS"
+    "horizon" -> "Rust（Horizon 26.3）"
+    else -> "Java 版 · Fabric"
 }
 
 private fun javaLabel(value: String): String = when (value) {

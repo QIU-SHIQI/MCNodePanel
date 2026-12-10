@@ -136,7 +136,7 @@ fun QqBotScreen(toast: (String) -> Unit) {
             apiBase = llm.apiBase.trim(),
             apiKey = llm.apiKey,
             model = llm.model.trim(),
-            systemPrompt = llm.systemPrompt,
+            systemPrompt = llm.systemPrompt.ifBlank { QqOfficialEngine.DEFAULT_PROMPT },
             memoryRounds = llm.memoryRounds
         )
         QqOfficialEngine.Store.save(context, next)
@@ -440,7 +440,7 @@ private fun CreateBotDialog(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Text("创建机器人", style = MaterialTheme.typography.headlineSmall)
+                DialogTitle("创建机器人", style = MaterialTheme.typography.headlineSmall)
 
                 Text("① 选择消息平台类别", style = MaterialTheme.typography.titleMedium)
                 ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {

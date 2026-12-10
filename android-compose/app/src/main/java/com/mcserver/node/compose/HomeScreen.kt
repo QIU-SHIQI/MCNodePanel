@@ -218,7 +218,13 @@ fun ServerListScreen(
     if (target != null) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { pendingDelete = null },
-            title = { Text("删除实例") },
+            title = {
+                DialogTitle(
+                    "删除实例",
+                    iconSize = 22.dp,
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
             text = { Text("确定删除「${target.name}」？实例目录（世界存档、配置、日志）会被一并删除，无法恢复。") },
             confirmButton = {
                 Button(onClick = {

@@ -267,7 +267,13 @@ fun ModDownloadScreen(servers: List<ServerItem>, toast: (String) -> Unit) {
     if (current != null) {
         AlertDialog(
             onDismissRequest = { selected.value = null },
-            title = { Text("安装 · ${current.title}") },
+            title = {
+                DialogTitle(
+                    "安装 · ${current.title}",
+                    iconSize = 22.dp,
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("版本", style = MaterialTheme.typography.labelMedium)
@@ -336,7 +342,13 @@ fun ModDownloadScreen(servers: List<ServerItem>, toast: (String) -> Unit) {
     if (browseOpen.value) {
         AlertDialog(
             onDismissRequest = { browseOpen.value = false },
-            title = { Text("选择目录 · ${browsePath.value.ifBlank { "/" }}") },
+            title = {
+                DialogTitle(
+                    "选择目录 · ${browsePath.value.ifBlank { "/" }}",
+                    iconSize = 22.dp,
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = {

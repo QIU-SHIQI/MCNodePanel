@@ -75,6 +75,53 @@ object QqPanelTools {
         return command(parts.joinToString(" "), p.admin)
     }
 
+    // ===== 1.1.4：自然语言指令草稿流程的公开辅助 =====
+
+    /** 从描述文本里解析目标实例；单实例自动选中，多实例未匹配返回 null。 */
+    suspend fun resolveInstance(text: String): JSONObject? = pick(text).first
+
+    /** 实例选择列表（id 到显示名），供草稿流程先选服。 */
+    suspend fun instanceChoices(): List<Pair<String, String>> {
+        val arr = instances()
+        val out = mutableListOf<Pair<String, String>>()
+        for (i in 0 until kotlin.math.min(arr.length(), 10)) {
+            val item = arr.optJSONObject(i) ?: continue
+            out += (item.optString("id") to item.optString("name", item.optString("id", "未命名")))
+        }
+        return out
+    }
+
+    /** 下发一条控制台指令到指定实例（草稿确认后调用）。 */
+    suspend fun sendConsole(target: JSONObject, line: String): String = console(target, line)
+
+    /** 实例版本/引擎信息，用于让大模型按版本生成贴合的指令。 */
+    fun describeInstance(target: JSONObject): String {
+        val name = target.optString("name", target.optString("id", "未命名"))
+        val game = target.optString("game_version", target.optString("version", "未知"))
+        val engine = target.optString("engine", "")
+        val core = target.optString("core", "")
+        val java = target.optInt("java_version", 0)
+        return buildString {
+            append("服务器「$name」")
+            append("；游戏版本 $game")
+            if (engine.isNotBlank()) append("；引擎 $engine")
+            if (core.isNotBlank()) append("；核心 $core")
+            if (java > 0) append("；Java $java")
+        }
+    }
+
+    /** 所有实例的版本描述（每行一个），供指令生成提示词注入。 */
+    suspend fun allInstanceInfo(): String {
+        val arr = instances()
+        if (arr.length() == 0) return "（当前没有服务器实例）"
+        val sb = StringBuilder()
+        for (i in 0 until kotlin.math.min(arr.length(), 10)) {
+            val item = arr.optJSONObject(i) ?: continue
+            sb.append(if (i == 0) "" else "\n").append("- ").append(describeInstance(item))
+        }
+        return sb.toString()
+    }
+
     suspend fun status(): String = withContext(Dispatchers.IO) {
         try {
             formatStatus(NodeApi.get("/api/status"))

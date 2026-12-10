@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -35,11 +37,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 
@@ -130,7 +135,7 @@ fun VersionPickerDialog(
     val filtered = values.filter { search.isBlank() || it.contains(search, true) }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        title = { DialogTitle(title, iconSize = 22.dp, style = MaterialTheme.typography.titleMedium) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 androidx.compose.material3.OutlinedTextField(
@@ -162,6 +167,70 @@ fun ScrollColumn(content: @Composable ColumnScope.() -> Unit) {
         Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         content = content
+    )
+}
+
+/** 1.1.7：全应用统一使用启动器图标，不再单独画拼图等占位图标。 */
+@Composable
+fun AppLogo(size: androidx.compose.ui.unit.Dp = 40.dp, modifier: Modifier = Modifier) {
+    androidx.compose.foundation.Image(
+        painter = painterResource(R.mipmap.ic_launcher),
+        contentDescription = null,
+        modifier = modifier.size(size)
+    )
+}
+
+/** 1.1.8：所有弹窗统一使用应用图标 + 标题的标题栏。 */
+@Composable
+fun DialogTitle(
+    text: String,
+    modifier: Modifier = Modifier,
+    iconSize: androidx.compose.ui.unit.Dp = 24.dp,
+    style: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.titleLarge
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AppLogo(size = iconSize)
+        Spacer(Modifier.size(10.dp))
+        Text(text, style = style, modifier = Modifier.weight(1f, fill = false))
+    }
+}
+
+/** 1.1.7：统一输入框外观——描边圆角、聚焦主色、标签与占位提示分离。 */
+@Composable
+fun AppTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    singleLine: Boolean = true,
+    maxLines: Int = 1,
+    enabled: Boolean = true,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: androidx.compose.foundation.text.KeyboardOptions =
+        androidx.compose.foundation.text.KeyboardOptions.Default,
+    trailingIcon: (@Composable () -> Unit)? = null
+) {
+    androidx.compose.material3.OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        placeholder = placeholder?.let { text -> { Text(text) } },
+        singleLine = singleLine,
+        maxLines = if (singleLine) 1 else maxLines,
+        enabled = enabled,
+        visualTransformation = visualTransformation,
+        keyboardOptions = keyboardOptions,
+        trailingIcon = trailingIcon,
+        shape = RoundedCornerShape(14.dp),
+        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = MaterialTheme.colorScheme.primary,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outline
+        ),
+        modifier = modifier.fillMaxWidth()
     )
 }
 
@@ -268,7 +337,7 @@ fun StopConfirmDialog(
 ) {
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("强行停止") },
+        title = { DialogTitle("强行停止", iconSize = 22.dp, style = MaterialTheme.typography.titleMedium) },
         text = {
             Text("确定强行停止「$name」？服务端会先收到 stop 指令，若超时未退出将被强制结束进程，未保存的世界进度可能丢失。")
         },

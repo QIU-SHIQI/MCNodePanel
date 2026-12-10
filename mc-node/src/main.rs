@@ -6,6 +6,7 @@ mod api_key;
 mod backup;
 mod compat;
 mod config;
+mod device_bridge;
 mod config_sync;
 mod console;
 mod fabric;
@@ -39,7 +40,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const VERSION: &str = "1.1.3";
+pub const VERSION: &str = "1.2.0";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

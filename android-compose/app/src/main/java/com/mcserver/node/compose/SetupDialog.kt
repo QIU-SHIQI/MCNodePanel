@@ -93,6 +93,8 @@ fun SetupDialog(
         "paper" -> "Paper"
         "purpur" -> "Purpur"
         "vanilla" -> "Vanilla"
+        "nukkit" -> "Nukkit（基岩版）"
+        "powernukkit" -> "PowerNukkit（基岩版）"
         else -> "Fabric"
     }
 
@@ -201,7 +203,7 @@ fun SetupDialog(
                     .heightIn(max = 560.dp).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("在线搭建 · $instanceName", style = MaterialTheme.typography.titleLarge)
+                DialogTitle("在线搭建 · $instanceName", style = MaterialTheme.typography.titleLarge)
                 Text("服务端核心：$coreLabel", style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary)
                 Text(
@@ -268,7 +270,13 @@ fun SetupDialog(
         val filtered = source.filter { search.isBlank() || it.contains(search, true) }
         AlertDialog(
             onDismissRequest = { picker = null },
-            title = { Text("选择${when (selectedType) { "game" -> "游戏版本"; "loader" -> "Loader"; else -> "Installer" }}") },
+            title = {
+                DialogTitle(
+                    "选择${when (selectedType) { "game" -> "游戏版本"; "loader" -> "Loader"; else -> "Installer" }}",
+                    iconSize = 22.dp,
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(search, { search = it }, label = { Text("搜索") },

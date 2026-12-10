@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.Dispatchers
@@ -184,4 +185,72 @@ object LanAddress {
     }
 
     fun deviceIp(context: Context): String? = detect(context)
+}
+
+/**
+ * 1.1.5：全局网络守卫。
+ * 目标：断网时应用不退出、本地节点与服务端继续可用；网络恢复后自动“校准”——
+ * 重新探测本机 IP、刷新面板数据、让 QQ 机器人立即重连。
+ *
+ * 设计要点：
+ * - 只发状态变化事件，绝不 throw；所有回调都包 runCatching，避免波及主线程。
+ * - 用 NET_CAPABILITY_VALIDATED 判断“真能上网”，避免 WiFi 无网时误判为在线。
+ * - 全局单例、幂等 start，Activity / 引擎 / 桥接可安全复用同一个监听器。
+ */
+object NetworkGuard {
+    /** 当前是否有可用的外网。默认 true，start 后立即按系统状态纠正。 */
+    @Volatile
+    var online: Boolean = true
+        private set
+
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<(Boolean) -> Unit>()
+    private var callback: ConnectivityManager.NetworkCallback? = null
+    private val handler = Handler(Looper.getMainLooper())
+
+    fun start(context: Context) {
+        if (callback != null) return
+        val app = context.applicationContext
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = update(app, true)
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = update(app, true)
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = update(app, true)
+            override fun onLost(network: Network) = update(app, false)
+        }
+        callback = cb
+        runCatching { cm.registerDefaultNetworkCallback(cb, handler) }
+        // 注册后立即按真实状态校准一次（可能注册前网络就已断开）。
+        update(app, null)
+    }
+
+    /** 手动触发一次网络状态校准，供“刷新/重连”按钮与网络恢复事件调用。 */
+    fun refresh(context: Context) = update(context.applicationContext, null)
+
+    fun addListener(listener: (Boolean) -> Unit) {
+        if (!listeners.contains(listener)) listeners.add(listener)
+    }
+
+    fun removeListener(listener: (Boolean) -> Unit) {
+        listeners.remove(listener)
+    }
+
+    /**
+     * @param assumed 已知的连接变化（onAvailable=true / onLost=false）；null 表示重新探测。
+     */
+    private fun update(context: Context, assumed: Boolean?) {
+        val next = assumed ?: runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return@runCatching false
+            val network = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(false)
+        if (next == online) return
+        online = next
+        // 每个监听器都隔离，任何一个出问题不影响其它监听者，更不会崩溃。
+        listeners.toList().forEach { listener ->
+            runCatching { handler.post { runCatching { listener(next) } } }
+        }
+    }
 }

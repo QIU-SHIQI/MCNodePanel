@@ -11,7 +11,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -136,10 +135,10 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                OutlinedTextField(token.value, { token.value = it },
-                    label = { Text("访问密钥（natfrp 控制台 → 用户信息）") },
-                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth())
+                AppTextField(token.value, { token.value = it },
+                    label = "natfrp 访问密钥",
+                    placeholder = "natfrp 控制台 → 用户信息 → 访问密钥",
+                    visualTransformation = PasswordVisualTransformation())
             }
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text("开机自动连接", Modifier.weight(1f))
@@ -344,9 +343,9 @@ fun SettingsScreen(
                     Text("恢复自动获取")
                 }
             }
-            OutlinedTextField(custom.value, { custom.value = it },
-                label = { Text("手动指定节点地址，如 http://192.168.1.5:8081") },
-                singleLine = true, modifier = Modifier.fillMaxWidth())
+            AppTextField(custom.value, { custom.value = it },
+                label = "节点地址",
+                placeholder = "http://192.168.1.5:8081")
             Button(onClick = { onBaseUrl(custom.value.trim()) }, Modifier.fillMaxWidth()) {
                 Text("应用节点地址")
             }
@@ -358,11 +357,11 @@ fun SettingsScreen(
         SectionCard("API Key（AI 控制）") {
             Text(apiKeyState.value, style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(apiKeyInput.value, { apiKeyInput.value = it },
-                label = { Text("自定义密钥，留空则自动生成") },
-                singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                enabled = !apiKeyLocked.value,
-                modifier = Modifier.fillMaxWidth())
+            AppTextField(apiKeyInput.value, { apiKeyInput.value = it },
+                label = "自定义密钥",
+                placeholder = "输入自定义密钥，留空则自动生成",
+                visualTransformation = PasswordVisualTransformation(),
+                enabled = !apiKeyLocked.value)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     if (apiKeyLocked.value) { toast("已锁定，请先解锁"); return@Button }
@@ -427,7 +426,7 @@ fun SettingsScreen(
 
         SectionCard("运行状态") {
             Text(bootLog, style = MaterialTheme.typography.bodyMedium)
-            Text("随包 Java 17 / 21 / 25、Fabric Installer 与下载桥，可在面板里新建 Java 服务器。",
+            Text("随包 Java 17 / 21 / 25、Fabric Installer 与下载桥，可在面板里新建 Java / 基岩版（Nukkit）服务器。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -439,7 +438,7 @@ fun SettingsScreen(
             Button(onClick = reload, Modifier.fillMaxWidth()) { Text("刷新数据") }
         }
 
-        Text("MC Node Panel · Compose 原生版 1.1.3", style = MaterialTheme.typography.labelSmall,
+        Text("MC Node Panel · Compose 原生版 1.2.0", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     }

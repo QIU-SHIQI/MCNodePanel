@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 1.1.9：浏览器「设备」窗口调整系统亮度需要此权限，未声明时系统设置页开关会变灰。 -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 实例文件存到 /storage/emulated/0/MCNode 时需要「所有文件访问权限」 -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />

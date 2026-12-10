@@ -1765,6 +1765,9 @@
         } else if (key === 'qqbot') {
           leaveConsole();
           openQqBotPage();
+        } else if (key === 'device') {
+          leaveConsole();
+          openDevicePage();
         } else if (key === 'settings') {
           openAppSettings();
         }
@@ -1808,7 +1811,7 @@
   /* 0.8.9：浏览器端设置页（左栏「设置」），按手机设置页顺序排列。 */
   function hideAllDrawers(except) {
     ['moddownload', 'tunnel', 'qqbot', 'files', 'backups', 'mods', 'white', 'players',
-      'shortcuts', 'launch', 'app-settings', 'servers-page'].forEach(function (id) {
+      'shortcuts', 'launch', 'app-settings', 'device-page', 'servers-page'].forEach(function (id) {
       var node = $(id);
       if (node && node !== except && !node.classList.contains('hidden')) {
         hide(node);
@@ -1872,6 +1875,59 @@
     });
   }
 
+  /* 1.1.7：设备控制窗口——只下发白名单动作，系统开关由 App 内桥接执行。 */
+  var deviceTimer = null;
+  function deviceCommand(action, payload) {
+    var body = { action: action };
+    if (payload) { body.payload = payload; }
+    return api('POST', '/api/device/command', body).catch(function (error) {
+      toast('设备命令下发失败：' + error.message, true);
+    });
+  }
+
+  function refreshDeviceStatus() {
+    var stateEl = $('device-state');
+    if (!stateEl) { return; }
+    api('GET', '/api/device/status').then(function (s) {
+      if (!s) { return; }
+      var parts = [s.online ? '已联网' : '离线'];
+      if (s.wifiConnected) { parts.push('Wi-Fi'); }
+      if (s.ip) { parts.push(s.ip); }
+      if (s.battery) { parts.push('电量 ' + s.battery + '%' + (s.charging ? '（充电中）' : '')); }
+      stateEl.textContent = parts.join(' · ');
+      var msg = $('device-message');
+      if (msg) { msg.textContent = s.message || ''; }
+      var brightness = $('device-brightness');
+      var brightnessLabel = $('device-brightness-label');
+      if (brightness && document.activeElement !== brightness) {
+        brightness.value = s.brightness || 50;
+      }
+      if (brightnessLabel) { brightnessLabel.textContent = (s.brightness || 50) + '%'; }
+      var volume = $('device-volume');
+      var volumeLabel = $('device-volume-label');
+      if (volume && document.activeElement !== volume) {
+        volume.value = s.volume || 0;
+      }
+      if (volumeLabel) { volumeLabel.textContent = (s.volume || 0) + '%'; }
+      var autoBtn = $('device-brightness-auto');
+      if (autoBtn) { autoBtn.textContent = s.brightnessAuto ? '关闭自动亮度' : '开启自动亮度'; }
+      var permBtn = $('device-write-permission');
+      if (permBtn) { permBtn.textContent = s.writeSettingsGranted ? '已授权修改系统设置' : '授权修改系统设置'; }
+    }).catch(function (error) {
+      stateEl.textContent = '读取失败：' + error.message;
+    });
+  }
+
+  function openDevicePage() {
+    var modal = $('device-page');
+    if (!modal) { return; }
+    hideAllDrawers(modal);
+    show(modal);
+    refreshDeviceStatus();
+    window.clearInterval(deviceTimer);
+    deviceTimer = window.setInterval(refreshDeviceStatus, 2000);
+  }
+
   function openAppSettings() {
     var modal = $('app-settings');
     if (!modal) {
@@ -1903,6 +1959,38 @@
       $('app-settings-tunnel').textContent = '读取登录状态失败：' + error.message;
     });
     refreshSettingsTunnel();
+  }
+
+  function bindDevicePage() {
+    var modal = $('device-page');
+    if (!modal) { return; }
+    $('device-close').onclick = function () {
+      hide(modal);
+      window.clearInterval(deviceTimer);
+    };
+    $('device-brightness').oninput = function () {
+      $('device-brightness-label').textContent = this.value + '%';
+    };
+    $('device-volume').oninput = function () {
+      $('device-volume-label').textContent = this.value + '%';
+    };
+    $('device-brightness-apply').onclick = function () {
+      deviceCommand('set_brightness', { value: parseInt($('device-brightness').value, 10) })
+        .then(function () { window.setTimeout(refreshDeviceStatus, 600); });
+    };
+    $('device-brightness-auto').onclick = function () {
+      var enable = this.textContent.indexOf('开启') >= 0;
+      deviceCommand('brightness_auto', { enabled: enable })
+        .then(function () { window.setTimeout(refreshDeviceStatus, 600); });
+    };
+    $('device-write-permission').onclick = function () {
+      deviceCommand('open_write_settings')
+        .then(function () { window.setTimeout(refreshDeviceStatus, 600); });
+    };
+    $('device-volume-apply').onclick = function () {
+      deviceCommand('set_volume', { value: parseInt($('device-volume').value, 10) })
+        .then(function () { window.setTimeout(refreshDeviceStatus, 600); });
+    };
   }
 
   function bindAppSettings() {
@@ -4688,7 +4776,7 @@
         $('qqctl-provider').value = c.provider || 'DeepSeek';
         $('qqctl-model').value = c.model || '';
         $('qqctl-apibase').value = c.apiBase || '';
-        $('qqctl-prompt').value = c.systemPrompt || '';
+        $('qqctl-prompt').value = c.systemPrompt || '你是MC Node 面板助手。手机功能与面板功能同步';
         $('qqctl-rounds').value = (c.memoryRounds == null ? 6 : c.memoryRounds);
         $('qqctl-autostart').checked = !!c.autoStart;
         if ($('qqctl-admins')) { $('qqctl-admins').value = c.adminOpenIds || ''; }
@@ -4758,7 +4846,7 @@
       provider: $('qqctl-provider').value,
       apiBase: $('qqctl-apibase').value.trim(),
       model: $('qqctl-model').value.trim(),
-      systemPrompt: $('qqctl-prompt').value,
+      systemPrompt: $('qqctl-prompt').value.trim() || '你是MC Node 面板助手。手机功能与面板功能同步',
       memoryRounds: parseInt($('qqctl-rounds').value, 10) || 0
     };
     if ($('qqctl-apikey').value) { payload.apiKey = $('qqctl-apikey').value; }
@@ -6365,6 +6453,7 @@
     applyCustomTheme();
     setupMobileNav();
     bindAppSettings();
+    bindDevicePage();
     bindQqBot();
     // 0.9.5：新建入口放到「服务器」页，首页只做简单概览。
     var serversNew = $('servers-new');

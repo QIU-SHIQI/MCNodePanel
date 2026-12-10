@@ -3322,8 +3322,16 @@ body > .console-page {
 
 .app-settings-card input {
   width: 100%;
+  box-sizing: border-box;
   margin: 8px 0;
+  min-height: 42px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--input-bg);
+  color: var(--text);
 }
+.app-settings-card input:focus { border-color: var(--brand); }
 
 .app-settings-row {
   display: flex;
@@ -4137,9 +4145,11 @@ body {
 .tk-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; font-size: 12px; color: var(--muted); }
 .tk-field input, .tk-field select {
   width: 100%; min-width: 0; box-sizing: border-box;
-  padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
-  background: var(--panel-soft); color: var(--text); font-size: 13px;
+  min-height: 42px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 12px;
+  background: var(--input-bg); color: var(--text); font-size: 13px;
 }
+.tk-field input:focus, .tk-field select:focus { border-color: var(--brand); }
 .tk-field select:disabled { opacity: .6; }
 .tk-label { font-size: 12px; color: var(--muted); }
 .tk-inline { display: flex; gap: 6px; align-items: stretch; }

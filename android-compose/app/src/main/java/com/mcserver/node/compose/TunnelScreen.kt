@@ -488,8 +488,11 @@ fun TunnelScreen(toast: (String) -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("创建隧道", style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        DialogTitle(
+                            "创建隧道",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleLarge
+                        )
                         TextButton(onClick = { createOpen.value = false }) { Text("关闭") }
                     }
                     // 樱花官方同款风险提示
@@ -683,8 +686,11 @@ fun TunnelScreen(toast: (String) -> Unit) {
             ) {
                 Column(Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("选择节点", style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        DialogTitle(
+                            "选择节点",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleLarge
+                        )
                         TextButton(onClick = { pickerOpen.value = false }) { Text("关闭") }
                     }
                     OutlinedTextField(query.value, { query.value = it },

@@ -1,6 +1,7 @@
 package com.mcserver.node.compose
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,7 +21,11 @@ import org.json.JSONObject
  * 密钥不会写回面板状态（只回传是否已配置），命令也只允许白名单动作。
  */
 object QqBotBridge {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** 1.1.5：兜住所有子协程异常，断网时的 IO 异常不得冒泡杀进程。 */
+    private val errorHandler = CoroutineExceptionHandler { _, throwable ->
+        runCatching { QqOfficialEngine.log("桥接后台异常已拦截：${throwable.message}") }
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + errorHandler)
     @Volatile
     private var started = false
     private var lastSeq = 0L
@@ -234,7 +239,7 @@ object QqBotBridge {
             apiBase = pick("apiBase", old.apiBase),
             apiKey = pick("apiKey", old.apiKey),
             model = pick("model", old.model),
-            systemPrompt = pick("systemPrompt", old.systemPrompt),
+            systemPrompt = pick("systemPrompt", old.systemPrompt).ifBlank { QqOfficialEngine.DEFAULT_PROMPT },
             memoryRounds = if (p.has("memoryRounds")) p.optInt("memoryRounds", old.memoryRounds) else old.memoryRounds
         )
     }
@@ -266,7 +271,7 @@ object QqBotBridge {
             apiBase = pick("apiBase", old.apiBase),
             apiKey = pick("apiKey", old.apiKey),
             model = pick("model", old.model),
-            systemPrompt = pick("systemPrompt", old.systemPrompt),
+            systemPrompt = pick("systemPrompt", old.systemPrompt).ifBlank { QqOfficialEngine.DEFAULT_PROMPT },
             memoryRounds = if (p.has("memoryRounds")) p.optInt("memoryRounds", old.memoryRounds) else old.memoryRounds,
             groupAtOnly = if (p.has("groupAtOnly")) p.optBoolean("groupAtOnly", old.groupAtOnly) else old.groupAtOnly,
             enablePrivate = if (p.has("enablePrivate")) p.optBoolean("enablePrivate", old.enablePrivate) else old.enablePrivate,
